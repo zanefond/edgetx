@@ -36,9 +36,6 @@
 #endif
 
 pixel_t displayBuf[DISPLAY_BUFFER_SIZE] __DMA;
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
-uint8_t hiResGlyphMask[DISPLAY_BUFFER_SIZE] __DMA;
-#endif
 
 coord_t lcdLastRightPos;
 coord_t lcdLastLeftPos;
@@ -49,8 +46,8 @@ void lcdFlushed() {}
 void lcdClear()
 {
   memset(displayBuf, 0, DISPLAY_BUFFER_SIZE * sizeof(pixel_t));
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
-  memset(hiResGlyphMask, 0, DISPLAY_BUFFER_SIZE);
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  st7701s3ResetFrame();
 #endif
 }
 
@@ -154,30 +151,39 @@ uint8_t getCharWidth(char c, LcdFlags flags)
 uint8_t getTextWidth(const char * s, uint8_t len, LcdFlags flags)
 {
   uint8_t width = 0;
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
   bool unlimited = (len == 0);
-  uint8_t cnW = 7 * ((FONTSIZE(flags) == DBLSIZE) ? 2 : 1);
+  uint32_t fontsize = FONTSIZE(flags);
+  bool half = (fontsize == TINSIZE || fontsize == SMLSIZE);
   while (s && *s && (unlimited || len > 0)) {
-    uint8_t b0 = (uint8_t)s[0];
-    if ((unlimited || len >= 3) && (b0 & 0xF0) == 0xE0 &&
-        ((uint8_t)s[1] & 0xC0) == 0x80 && ((uint8_t)s[2] & 0xC0) == 0x80) {
-      uint16_t unicode = ((uint16_t)(b0 & 0x0F) << 12) |
-                         ((uint16_t)((uint8_t)s[1] & 0x3F) << 6) |
-                         (uint16_t)((uint8_t)s[2] & 0x3F);
-      if (unicode >= 0x3000) {
-        width += cnW;
-        s += 3;
-        if (!unlimited) len -= 3;
-        continue;
-      }
+    uint8_t cjkCount = 0;
+    const char * p = s;
+    uint8_t rem = len;
+    while ((unlimited || rem >= 3) &&
+           ((uint8_t)p[0] & 0xF0) == 0xE0 &&
+           ((uint8_t)p[1] & 0xC0) == 0x80 &&
+           ((uint8_t)p[2] & 0xC0) == 0x80) {
+      uint16_t unicode = ((uint16_t)((uint8_t)p[0] & 0x0F) << 12) |
+                         ((uint16_t)((uint8_t)p[1] & 0x3F) << 6) |
+                         (uint16_t)((uint8_t)p[2] & 0x3F);
+      if (unicode < 0x3000) break;
+      cjkCount++;
+      p += 3;
+      if (!unlimited) rem -= 3;
     }
-    uint8_t rem = unlimited ? 255 : (len - 1);
-    unsigned char c = map_utf8_char(s, rem);
+    if (cjkCount > 0) {
+      width += half ? (uint8_t)((cjkCount * 7 + 1) / 2) : (uint8_t)(cjkCount * 7);
+      s = p;
+      if (!unlimited) len = rem;
+      continue;
+    }
+    uint8_t remByte = unlimited ? 255 : (len - 1);
+    unsigned char c = map_utf8_char(s, remByte);
     if (!c) {
       break;
     }
     if (!unlimited) {
-      len = rem;
+      len = remByte;
     }
     width += getCharWidth(c, flags) + 1;
     s++;
@@ -304,7 +310,7 @@ void lcdDrawText(coord_t x, coord_t y, const char * s, LcdFlags flags)
 
 void lcdDrawCenteredText(coord_t y, const char * s, LcdFlags flags)
 {
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
   coord_t x = (LCD_W - getTextWidth(s, 0, flags)) / 2;
 #else
   coord_t x = (LCD_W - getTextWidth(s, flags)) / 2;

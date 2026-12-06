@@ -41,8 +41,10 @@ constexpr coord_t MARKER_WIDTH      = 5;
 
 #include "lcd_common.h"
 
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
-extern uint8_t hiResGlyphMask[DISPLAY_BUFFER_SIZE];
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+void st7701s3ResetFrame();
+void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len, uint8_t flags);
+void st7701s3InvertLine(int8_t line);
 #endif
 
 void drawMainControlLabel(coord_t x, coord_t y, uint8_t idx, LcdFlags att=0);

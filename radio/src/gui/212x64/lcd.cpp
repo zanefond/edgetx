@@ -34,11 +34,10 @@
 
 extern LcdFlags getCharPattern(PatternData * pattern, unsigned char c, LcdFlags flags);
 
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
-#include "font_cn_14x16.h"
-static coord_t protectCjkColX = -1;
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+#include "st7701_s3_protocol.h"
 
-static bool isCjkUtf8(const char * s, uint16_t & unicode)
+static bool isCjkUtf8(const char * s)
 {
   const uint8_t b0 = (uint8_t)s[0];
   if ((b0 & 0xF0) != 0xE0) return false;
@@ -46,35 +45,11 @@ static bool isCjkUtf8(const char * s, uint16_t & unicode)
   if ((b1 & 0xC0) != 0x80) return false;
   const uint8_t b2 = (uint8_t)s[2];
   if ((b2 & 0xC0) != 0x80) return false;
-  unicode = ((uint16_t)(b0 & 0x0F) << 12) | ((uint16_t)(b1 & 0x3F) << 6) | (uint16_t)(b2 & 0x3F);
+  uint16_t unicode = ((uint16_t)(b0 & 0x0F) << 12) | ((uint16_t)(b1 & 0x3F) << 6) | (uint16_t)(b2 & 0x3F);
   return unicode >= 0x3000;
 }
 
-static int findCnGlyph(uint16_t unicode)
-{
-  int lo = 0;
-  int hi = CN_FONT_COUNT - 1;
-  while (lo <= hi) {
-    int mid = (lo + hi) >> 1;
-    uint16_t code = cnFontCodes[mid];
-    if (code == unicode) return mid;
-    if (code < unicode) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return -1;
-}
-
-static inline void setHiResSubpixel(int16_t px, int16_t py)
-{
-  if (px < 0 || px >= LCD_W * 2 || py < 0 || py >= LCD_H * 2) return;
-  coord_t lx = px >> 1;
-  coord_t ly = py >> 1;
-  size_t idx = (size_t)(ly >> 1) * LCD_W + lx;
-  uint8_t subBit = (uint8_t)(((py & 1) << 1) | (px & 1));
-  hiResGlyphMask[idx] |= (ly & 1) ? (uint8_t)(1u << (4 + subBit)) : (uint8_t)(1u << subBit);
-}
-
-static void lcdDrawChineseChar(coord_t x, coord_t y, uint16_t unicode, LcdFlags flags, bool afterCjk)
+static void lcdDrawCjkRun(coord_t x, coord_t y, const char * s, uint8_t cjkCount, LcdFlags flags, bool afterCjk)
 {
   bool blink = false;
   bool inv = false;
@@ -90,66 +65,38 @@ static void lcdDrawChineseChar(coord_t x, coord_t y, uint16_t unicode, LcdFlags 
     inv = true;
   }
 
-  uint8_t scale = (FONTSIZE(flags) == DBLSIZE) ? 2 : 1;
-  uint8_t logW = CN_LOGICAL_W * scale;
-  uint8_t logH = 8 * scale;
+  uint32_t fontsize = FONTSIZE(flags);
+  bool half = (fontsize == TINSIZE || fontsize == SMLSIZE);
+  uint8_t runW = half ? (uint8_t)((cjkCount * 7 + 1) / 2) : (uint8_t)(cjkCount * 7);
+  uint8_t logH = (fontsize == TINSIZE) ? 5 :
+                 (fontsize == SMLSIZE) ? 6 :
+                 (fontsize == MIDSIZE) ? 10 :
+                 (fontsize == DBLSIZE) ? 16 : 7;
 
   if (!blink) {
     int8_t startDx = (inv && x > 0 && !afterCjk) ? -1 : 0;
-    int8_t startDy = (inv && y > 0 && scale == 1) ? -1 : 0;
+    int8_t startDy = (inv && y > 0 && logH < 12) ? -1 : 0;
+    int8_t endDy = (inv && logH < 12) ? (int8_t)(logH + 1) : (int8_t)logH;
     LcdFlags bgAtt = inv ? FORCE : ERASE;
-    for (int8_t dx = startDx; dx < (int8_t)logW; dx++) {
-      for (int8_t dy = startDy; dy < (int8_t)logH; dy++) {
+    for (int8_t dx = startDx; dx < (int8_t)runW; dx++) {
+      for (int8_t dy = startDy; dy < endDy; dy++) {
         lcdDrawPoint(x + dx, y + dy, bgAtt);
       }
     }
 
-    int16_t basePx = x * 2;
-    int16_t basePy = y * 2;
-    int glyphIdx = findCnGlyph(unicode);
-    if (glyphIdx >= 0) {
-      for (uint8_t col = 0; col < CN_FONT_W; col++) {
-        uint16_t colBits = cnFontBitmaps[glyphIdx][col];
-        if (!colBits) continue;
-        for (uint8_t row = 0; row < CN_FONT_H; row++) {
-          if (colBits & (1u << row)) {
-            if (scale == 1) {
-              setHiResSubpixel(basePx + col, basePy + row);
-            }
-            else {
-              int16_t px = basePx + col * 2;
-              int16_t py = basePy + row * 2;
-              setHiResSubpixel(px, py);
-              setHiResSubpixel(px + 1, py);
-              setHiResSubpixel(px, py + 1);
-              setHiResSubpixel(px + 1, py + 1);
-            }
-          }
-        }
-      }
-    }
-    else {
-      for (uint8_t row = 2; row <= 13; row++) {
-        for (uint8_t col = 2; col <= 11; col++) {
-          if (row == 2 || row == 13 || col == 2 || col == 11) {
-            if (scale == 1) {
-              setHiResSubpixel(basePx + col, basePy + row);
-            }
-            else {
-              int16_t px = basePx + col * 2;
-              int16_t py = basePy + row * 2;
-              setHiResSubpixel(px, py);
-              setHiResSubpixel(px + 1, py);
-              setHiResSubpixel(px, py + 1);
-              setHiResSubpixel(px + 1, py + 1);
-            }
-          }
-        }
-      }
-    }
+#if !defined(SIMU)
+    coord_t txY = y;
+    if (fontsize == SMLSIZE) txY = y + 1;
+    else if (fontsize == MIDSIZE) txY = y + 2;
+    else if (fontsize == DBLSIZE) txY = y + 4;
+    uint8_t txFlags = X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0) | (half ? X9S3_F_HALF : 0);
+    st7701s3QueueText(x, txY, s, (uint8_t)(cjkCount * 3), txFlags);
+#else
+    (void)s;
+#endif
   }
 
-  lcdNextPos = x + logW;
+  lcdNextPos = x + runW;
 }
 #endif
 
@@ -165,7 +112,7 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
   uint32_t fontsize = FONTSIZE(flags);
   bool setx = false;
   uint8_t width = 0;
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
   bool afterCjk = false;
 #endif
 
@@ -184,7 +131,7 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
     if (setx) {
       x = c;
       setx = false;
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
       afterCjk = false;
 #endif
     }
@@ -193,19 +140,24 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
     }
     else if (c >= 0x20) {
 #if !defined(BOOT)
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-      uint16_t unicode = 0;
-      if (len >= 2 && isCjkUtf8(s, unicode)) {
-        lcdDrawChineseChar(x, y, unicode, flags, afterCjk);
+#if defined(ST7701_S3_LCD)
+      if (len >= 2 && isCjkUtf8(s)) {
+        const char * runStart = s;
+        uint8_t cjkCount = 1;
+        uint8_t rem = (uint8_t)(len - 2);
+        const char * p = s + 3;
+        while (rem >= 3 && isCjkUtf8(p)) {
+          cjkCount++;
+          p += 3;
+          rem -= 3;
+          if (cjkCount >= 31) break;
+        }
+        lcdDrawCjkRun(x, y, runStart, cjkCount, flags, afterCjk);
         x = lcdNextPos;
         afterCjk = true;
-        s += 2;
-        len -= 2;
-        s++;
+        s += (uint8_t)(cjkCount * 3);
+        len -= (uint8_t)(cjkCount * 3 - 1);
         continue;
-      }
-      if (afterCjk && (flags & INVERS) && x > 0) {
-        protectCjkColX = x - 1;
       }
 #endif
       // UTF8 detection
@@ -225,8 +177,7 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
         lcdDrawChar(x, y, c, flags);
         x = lcdNextPos;
       }
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-      protectCjkColX = -1;
+#if defined(ST7701_S3_LCD)
       afterCjk = false;
 #endif
 #else
@@ -247,7 +198,7 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
         y += 4;
       else if (fontsize == SMLSIZE)
         y--;
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
       afterCjk = false;
 #endif
       if (y >= LCD_H) break;
@@ -255,21 +206,18 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
     else if (c == 0x1D) {  // TAB
       x |= 0x3F;
       x += 1;
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
       afterCjk = false;
 #endif
     }
     else {
       x += (c * FW/2); // EXTENDED SPACE
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
       afterCjk = false;
 #endif
     }
     s++;
   }
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
-  protectCjkColX = -1;
-#endif
 
   lcdLastRightPos = x;
   lcdNextPos = x;
@@ -450,15 +398,6 @@ void lcdMaskPoint(uint8_t *p, uint8_t mask, LcdFlags att)
   else {
     *p ^= mask;
   }
-#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
-  if (att & (FORCE | ERASE)) {
-    size_t idx = (size_t)(p - displayBuf);
-    if (!(att == FORCE && protectCjkColX >= 0 && (coord_t)(idx % LCD_W) == protectCjkColX)) {
-      uint8_t clr = ((mask & 0x0F) ? 0x0F : 0) | ((mask & 0xF0) ? 0xF0 : 0);
-      hiResGlyphMask[idx] &= ~clr;
-    }
-  }
-#endif
 }
 
 #define PIXEL_GREY_MASK(y, att) (((y) & 1) ? (0xF0 - (COLOUR_MASK(att) >> 12)) : (0x0F - (COLOUR_MASK(att) >> 16)))
@@ -528,6 +467,9 @@ void lcdInvertLine(int8_t line)
     ASSERT_IN_DISPLAY(p);
     *p++ ^= 0xff;
   }
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  st7701s3InvertLine(line);
+#endif
 }
 
 #if !defined(BOOT)
@@ -572,21 +514,12 @@ void lcdDrawBitmap(coord_t x, coord_t y, const uint8_t * img, coord_t offset, co
       uint8_t b = *q++;
       if (y & 1) {
         *p = (*p & 0x0f) + ((b & 0x0f) << 4);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-        hiResGlyphMask[p - displayBuf] &= 0x0f;
-#endif
         if ((p+LCD_W) < DISPLAY_END) {
           *(p+LCD_W) = (*(p+LCD_W) & 0xf0) + ((b & 0xf0) >> 4);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-          hiResGlyphMask[(p + LCD_W) - displayBuf] &= 0xf0;
-#endif
         }
       }
       else {
         *p = b;
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-        hiResGlyphMask[p - displayBuf] = 0;
-#endif
       }
       p++;
     }
@@ -616,29 +549,17 @@ void lcdDrawRleBitmap(coord_t x, coord_t y, const uint8_t * img, coord_t offset,
         if (y & 1) {
           if (b & 0x0f) {
             *p = (*p & 0x0f) + ((b & 0x0f) << 4);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-            hiResGlyphMask[p - displayBuf] &= 0x0f;
-#endif
           }
           if ((p+LCD_W) < DISPLAY_END && (b & 0xf0)) {
             *(p+LCD_W) = (*(p+LCD_W) & 0xf0) + ((b & 0xf0) >> 4);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-            hiResGlyphMask[(p + LCD_W) - displayBuf] &= 0xf0;
-#endif
           }
         }
         else {
           if (b & 0x0f) {
             *p = (*p & 0xf0) + (b & 0x0f);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-            hiResGlyphMask[p - displayBuf] &= 0xf0;
-#endif
           }
           if (b & 0xf0) {
             *p = (*p & 0x0f) + (b & 0xf0);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-            hiResGlyphMask[p - displayBuf] &= 0x0f;
-#endif
           }
         }
         p++;
@@ -649,21 +570,12 @@ void lcdDrawRleBitmap(coord_t x, coord_t y, const uint8_t * img, coord_t offset,
         uint8_t b = pic.getNext();
         if (y & 1) {
           *p = (*p & 0x0f) + ((b & 0x0f) << 4);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-          hiResGlyphMask[p - displayBuf] &= 0x0f;
-#endif
           if ((p+LCD_W) < DISPLAY_END) {
             *(p+LCD_W) = (*(p+LCD_W) & 0xf0) + ((b & 0xf0) >> 4);
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-            hiResGlyphMask[(p + LCD_W) - displayBuf] &= 0xf0;
-#endif
           }
         }
         else {
           *p = b;
-#if defined(NV3007_LCD) || defined(NV3041_LCD)
-          hiResGlyphMask[p - displayBuf] = 0;
-#endif
         }
         p++;
       }
