@@ -41,6 +41,10 @@ constexpr coord_t MARKER_WIDTH      = 5;
 
 #include "lcd_common.h"
 
+#if !defined(BOOT) && (defined(NV3007_LCD) || defined(NV3041_LCD))
+extern uint8_t hiResGlyphMask[DISPLAY_BUFFER_SIZE];
+#endif
+
 void drawMainControlLabel(coord_t x, coord_t y, uint8_t idx, LcdFlags att=0);
 
 void lcdDrawBitmap(coord_t x, coord_t y, const uint8_t * img, coord_t offset=0, coord_t width=0);
