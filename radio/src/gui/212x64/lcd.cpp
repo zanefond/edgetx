@@ -49,7 +49,8 @@ static bool isCjkUtf8(const char * s)
   return unicode >= 0x3000;
 }
 
-static void lcdDrawCjkRun(coord_t x, coord_t y, const char * s, uint8_t cjkCount, LcdFlags flags, bool afterCjk)
+static void lcdDrawHdRun(coord_t x, coord_t y, const char * s, uint8_t byteLen,
+                         uint16_t physPx, LcdFlags flags, bool afterHd)
 {
   bool blink = false;
   bool inv = false;
@@ -66,26 +67,27 @@ static void lcdDrawCjkRun(coord_t x, coord_t y, const char * s, uint8_t cjkCount
   }
 
   uint32_t fontsize = FONTSIZE(flags);
-  uint8_t charW, logH, szCode;
+  uint8_t logH, szCode;
   if (fontsize == TINSIZE) {
-    charW = 5; logH = 5; szCode = X9S3_SIZE_TINY;
+    logH = 5; szCode = X9S3_SIZE_TINY;
   } else if (fontsize == SMLSIZE) {
-    charW = 6; logH = 6; szCode = X9S3_SIZE_SML;
+    logH = 6; szCode = X9S3_SIZE_SML;
   } else if (fontsize == MIDSIZE) {
-    charW = 10; logH = 10; szCode = X9S3_SIZE_MID;
+    logH = 10; szCode = X9S3_SIZE_MID;
   } else if (fontsize == DBLSIZE) {
-    charW = 14; logH = 14; szCode = X9S3_SIZE_DBL;
+    logH = 14; szCode = X9S3_SIZE_DBL;
   } else {
-    charW = 7; logH = 7; szCode = X9S3_SIZE_STD;
+    logH = 7; szCode = X9S3_SIZE_STD;
   }
-  uint8_t runW = (uint8_t)(cjkCount * charW);
+  uint16_t runW = (uint16_t)((physPx + 3) / 4);
+  if (runW == 0 && byteLen > 0) runW = 1;
 
   if (!blink) {
-    int8_t startDx = (inv && x > 0 && !afterCjk) ? -1 : 0;
+    int16_t startDx = (inv && x > 0 && !afterHd) ? -1 : 0;
     int8_t startDy = (inv && y > 0 && logH < 12) ? -1 : 0;
     int8_t endDy = (inv && logH < 12) ? (int8_t)(logH + 1) : (int8_t)logH;
     LcdFlags bgAtt = inv ? FORCE : ERASE;
-    for (int8_t dx = startDx; dx < (int8_t)runW; dx++) {
+    for (int16_t dx = startDx; dx < (int16_t)runW; dx++) {
       for (int8_t dy = startDy; dy < endDy; dy++) {
         lcdDrawPoint(x + dx, y + dy, bgAtt);
       }
@@ -93,7 +95,7 @@ static void lcdDrawCjkRun(coord_t x, coord_t y, const char * s, uint8_t cjkCount
 
 #if !defined(SIMU)
     uint8_t txFlags = X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0) | X9S3_MAKE_SIZE(szCode);
-    st7701s3QueueText(x, y, s, (uint8_t)(cjkCount * 3), txFlags);
+    st7701s3QueueText(x, y, s, byteLen, txFlags);
 #else
     (void)s;
     (void)szCode;
@@ -145,22 +147,37 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
     else if (c >= 0x20) {
 #if !defined(BOOT)
 #if defined(ST7701_S3_LCD)
-      if (len >= 2 && isCjkUtf8(s)) {
+      const bool useHdAscii = !(flags & VERTICAL) && (fontsize != XXLSIZE) && !(flags & FIXEDWIDTH);
+      if ((len >= 2 && isCjkUtf8(s)) || (useHdAscii && c >= 0x20 && c <= 0x7E)) {
+        uint8_t targetPx = (fontsize == TINSIZE) ? 20 :
+                           (fontsize == SMLSIZE) ? 24 :
+                           (fontsize == MIDSIZE) ? 40 :
+                           (fontsize == DBLSIZE) ? 56 : 28;
         const char * runStart = s;
-        uint8_t cjkCount = 1;
-        uint8_t rem = (uint8_t)(len - 2);
-        const char * p = s + 3;
-        while (rem >= 3 && isCjkUtf8(p)) {
-          cjkCount++;
-          p += 3;
-          rem -= 3;
-          if (cjkCount >= 31) break;
+        const char * p = s;
+        uint16_t maxBytes = (uint16_t)len + 1;
+        if (maxBytes > 90) maxBytes = 90;
+        uint8_t runBytes = 0;
+        uint16_t physPx = 0;
+        while (runBytes < maxBytes && *p) {
+          uint8_t pb = (uint8_t)*p;
+          if (runBytes + 3 <= maxBytes && isCjkUtf8(p)) {
+            physPx += targetPx;
+            p += 3;
+            runBytes += 3;
+          } else if (useHdAscii && pb >= 0x20 && pb <= 0x7E) {
+            physPx += (uint16_t)((x9s3AsciiAdv28(pb) * targetPx + 14) / 28);
+            p++;
+            runBytes++;
+          } else {
+            break;
+          }
         }
-        lcdDrawCjkRun(x, y, runStart, cjkCount, flags, afterCjk);
+        lcdDrawHdRun(x, y, runStart, runBytes, physPx, flags, afterCjk);
         x = lcdNextPos;
         afterCjk = true;
-        s += (uint8_t)(cjkCount * 3);
-        len -= (uint8_t)(cjkCount * 3 - 1);
+        s += runBytes;
+        len -= (uint8_t)(runBytes - 1);
         continue;
       }
 #endif

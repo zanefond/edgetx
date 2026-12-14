@@ -33,6 +33,9 @@
 
 #if !defined(BOOT)
   #include "edgetx.h"
+  #if defined(ST7701_S3_LCD)
+    #include "st7701_s3_protocol.h"
+  #endif
 #endif
 
 pixel_t displayBuf[DISPLAY_BUFFER_SIZE] __DMA;
@@ -154,31 +157,38 @@ uint8_t getTextWidth(const char * s, uint8_t len, LcdFlags flags)
 #if defined(ST7701_S3_LCD) && !defined(BOOT)
   bool unlimited = (len == 0);
   uint32_t fontsize = FONTSIZE(flags);
-  uint8_t cjkCharW = (fontsize == TINSIZE) ? 5 :
-                     (fontsize == SMLSIZE) ? 6 :
-                     (fontsize == MIDSIZE) ? 10 :
-                     (fontsize == DBLSIZE) ? 14 : 7;
+  uint8_t targetPx = (fontsize == TINSIZE) ? 20 :
+                     (fontsize == SMLSIZE) ? 24 :
+                     (fontsize == MIDSIZE) ? 40 :
+                     (fontsize == DBLSIZE) ? 56 : 28;
+  bool useHdAscii = !(flags & VERTICAL) && (fontsize != XXLSIZE) && !(flags & FIXEDWIDTH);
+  uint16_t hdPhysPx = 0;
+
   while (s && *s && (unlimited || len > 0)) {
-    uint8_t cjkCount = 0;
-    const char * p = s;
-    uint8_t rem = len;
-    while ((unlimited || rem >= 3) &&
-           ((uint8_t)p[0] & 0xF0) == 0xE0 &&
-           ((uint8_t)p[1] & 0xC0) == 0x80 &&
-           ((uint8_t)p[2] & 0xC0) == 0x80) {
-      uint16_t unicode = ((uint16_t)((uint8_t)p[0] & 0x0F) << 12) |
-                         ((uint16_t)((uint8_t)p[1] & 0x3F) << 6) |
-                         (uint16_t)((uint8_t)p[2] & 0x3F);
-      if (unicode < 0x3000) break;
-      cjkCount++;
-      p += 3;
-      if (!unlimited) rem -= 3;
+    if ((unlimited || len >= 3) &&
+        ((uint8_t)s[0] & 0xF0) == 0xE0 &&
+        ((uint8_t)s[1] & 0xC0) == 0x80 &&
+        ((uint8_t)s[2] & 0xC0) == 0x80) {
+      uint16_t unicode = ((uint16_t)((uint8_t)s[0] & 0x0F) << 12) |
+                         ((uint16_t)((uint8_t)s[1] & 0x3F) << 6) |
+                         (uint16_t)((uint8_t)s[2] & 0x3F);
+      if (unicode >= 0x3000) {
+        hdPhysPx += targetPx;
+        s += 3;
+        if (!unlimited) len -= 3;
+        continue;
+      }
     }
-    if (cjkCount > 0) {
-      width += (uint8_t)(cjkCount * cjkCharW);
-      s = p;
-      if (!unlimited) len = rem;
+    uint8_t b0 = (uint8_t)*s;
+    if (useHdAscii && b0 >= 0x20 && b0 <= 0x7E) {
+      hdPhysPx += (uint16_t)((x9s3AsciiAdv28(b0) * targetPx + 14) / 28);
+      s++;
+      if (!unlimited) len--;
       continue;
+    }
+    if (hdPhysPx > 0) {
+      width += (uint8_t)((hdPhysPx + 3) / 4);
+      hdPhysPx = 0;
     }
     uint8_t remByte = unlimited ? 255 : (len - 1);
     unsigned char c = map_utf8_char(s, remByte);
@@ -190,6 +200,9 @@ uint8_t getTextWidth(const char * s, uint8_t len, LcdFlags flags)
     }
     width += getCharWidth(c, flags) + 1;
     s++;
+  }
+  if (hdPhysPx > 0) {
+    width += (uint8_t)((hdPhysPx + 3) / 4);
   }
 #else
   for (int i = 0; len == 0 || i < len; ++i) {
@@ -290,6 +303,74 @@ void lcdPutPattern(coord_t x, coord_t y, const uint8_t * pattern, uint8_t width,
 
 void lcdDrawChar(coord_t x, coord_t y, uint8_t c, LcdFlags flags)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+  uint32_t fontsize = FONTSIZE(flags);
+  if (c >= 0x20 && c <= 0x7E && !(flags & VERTICAL) && fontsize != XXLSIZE) {
+    bool blink = false;
+    bool inv = false;
+    if (flags & BLINK) {
+      if (BLINK_ON_PHASE) {
+        if (flags & INVERS)
+          inv = true;
+        else
+          blink = true;
+      }
+    }
+    else if (flags & INVERS) {
+      inv = true;
+    }
+
+    uint8_t targetPx, logH, szCode;
+    if (fontsize == TINSIZE) {
+      targetPx = 20; logH = 5; szCode = X9S3_SIZE_TINY;
+    } else if (fontsize == SMLSIZE) {
+      targetPx = 24; logH = 6; szCode = X9S3_SIZE_SML;
+    } else if (fontsize == MIDSIZE) {
+      targetPx = 40; logH = 10; szCode = X9S3_SIZE_MID;
+    } else if (fontsize == DBLSIZE) {
+      targetPx = 56; logH = 14; szCode = X9S3_SIZE_DBL;
+    } else {
+      targetPx = 28; logH = 7; szCode = X9S3_SIZE_STD;
+    }
+
+    uint16_t physAdv = (uint16_t)((x9s3AsciiAdv28(c) * targetPx + 14) / 28);
+    uint8_t runW;
+    coord_t txX = x;
+    if (flags & FIXEDWIDTH) {
+      PatternData pattern;
+      getCharPattern(&pattern, c, flags);
+      runW = pattern.width + 1;
+      if ((uint16_t)runW * 4 > physAdv) {
+        txX = (coord_t)(x + ((uint16_t)runW * 4 - physAdv) / 8);
+      }
+    } else {
+      runW = (uint8_t)((physAdv + 3) / 4);
+      if (runW == 0) runW = 1;
+    }
+
+    if (!blink) {
+      int8_t startDx = (inv && x > 0) ? -1 : 0;
+      int8_t startDy = (inv && y > 0 && logH < 12) ? -1 : 0;
+      int8_t endDy = (inv && logH < 12) ? (int8_t)(logH + 1) : (int8_t)logH;
+      LcdFlags bgAtt = inv ? FORCE : ERASE;
+      for (int8_t dx = startDx; dx < (int8_t)runW; dx++) {
+        for (int8_t dy = startDy; dy < endDy; dy++) {
+          lcdDrawPoint(x + dx, y + dy, bgAtt);
+        }
+      }
+#if !defined(SIMU)
+      char ch = (char)c;
+      uint8_t txFlags = X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0) | X9S3_MAKE_SIZE(szCode);
+      st7701s3QueueText(txX, y, &ch, 1, txFlags);
+#else
+      (void)txX;
+      (void)szCode;
+#endif
+    }
+    lcdNextPos = x + runW;
+    return;
+  }
+#endif
   lcdNextPos = x - 1;
   PatternData pattern;
   flags = getCharPattern(&pattern, c, flags);
