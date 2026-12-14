@@ -392,6 +392,40 @@ void st7701s3QueueIcon(coord_t x, coord_t y, uint8_t iconId, uint8_t flags, uint
   x9s3PayloadLen += recBytes;
 }
 
+void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h)
+{
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  const int16_t x0 = (int16_t)x - 1;
+  const int16_t x1 = (int16_t)x + (int16_t)w;
+  const int16_t y0 = (int16_t)y - 1;
+  const int16_t y1 = (int16_t)y + (int16_t)h;
+  uint8_t * pay = x9s3Buf + X9S3_HDR_LEN;
+  uint16_t off = 0;
+  while (off + 2 <= x9s3PayloadLen) {
+    uint8_t rtype = pay[off];
+    uint8_t rlen = pay[off + 1];
+    if (off + 2 + rlen > x9s3PayloadLen) {
+      break;
+    }
+    if (rtype == X9S3_REC_TEXT && rlen >= sizeof(x9s3_text_t)) {
+      int16_t rx = (int16_t)((uint16_t)pay[off + 2] | ((uint16_t)pay[off + 3] << 8));
+      int16_t ry = (int16_t)((uint16_t)pay[off + 4] | ((uint16_t)pay[off + 5] << 8));
+      if (rx >= x0 && rx < x1 && ry >= y0 && ry < y1) {
+        pay[off + 6] ^= X9S3_F_INVERT;
+      }
+    } else if (rtype == X9S3_REC_ICON && rlen >= sizeof(x9s3_icon_t)) {
+      int16_t rx = (int16_t)((uint16_t)pay[off + 2] | ((uint16_t)pay[off + 3] << 8));
+      int16_t ry = (int16_t)((uint16_t)pay[off + 4] | ((uint16_t)pay[off + 5] << 8));
+      if (rx >= x0 && rx < x1 && ry >= y0 && ry < y1) {
+        pay[off + 7] ^= X9S3_F_INVERT;
+      }
+    }
+    off += (uint16_t)(2 + rlen);
+  }
+}
+
 void st7701s3InvertLine(int8_t line)
 {
   if (line < 0 || line >= LCD_LINES) {
@@ -655,6 +689,12 @@ void lcdSetRefVolt(uint8_t val)
   if (!lcdInitFinished) {
     lcdInitFinish();
   }
+
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+  // 4.58" 桥接模式已随帧通过 X9S3_REC_THEME 同步主题，不再在帧尾追加裸 0x81 命令干扰 SPI burst 帧边界
+  (void)val;
+  return;
+#endif
 
 #if LCD_W != 128
   WAIT_FOR_DMA_END();

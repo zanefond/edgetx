@@ -604,6 +604,9 @@ void drawRtcTime(coord_t x, coord_t y, LcdFlags att)
 
 void lcdDrawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t pat, LcdFlags att)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  const bool isXorSolid = (pat == SOLID) && !(att & (ERASE | FORCE | FILL_WHITE)) && (COLOUR_MASK(att) == 0);
+#endif
   for (coord_t i=y; i<y+h; i++) {    // cast to coord_t needed otherwise (y+h) is promoted to int (see #5055)
     if ((att&ROUND) && (i==y || i==y+h-1))
       lcdDrawHorizontalLine(x+1, i, w-2, pat, att);
@@ -611,6 +614,11 @@ void lcdDrawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t pat, 
       lcdDrawHorizontalLine(x, i, w, pat, att);
     pat = (pat >> 1) + ((pat & 1) << 7);
   }
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (isXorSolid) {
+    st7701s3InvertRect(x, y, w, h);
+  }
+#endif
 }
 
 void lcdDrawLine(coord_t x1, coord_t y1, coord_t x2, coord_t y2, uint8_t pat, LcdFlags att)
