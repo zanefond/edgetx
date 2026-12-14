@@ -49,6 +49,57 @@ enum x9s3_rec_type {
     X9S3_REC_FILL          = 0x05, // x9s3_fill_t ：以灰度填充矩形（用于擦除主机低清汉字区域）
     X9S3_REC_ORIGIN        = 0x06, // i16 x, i16 y ：修改 4x 放大图在 960x320 中的位置
     X9S3_REC_PING          = 0x07, // (no data) 仅用于主机探测，桥接板串口打印
+    X9S3_REC_ICON          = 0x08, // x9s3_icon_t ：高清抗锯齿图标与矢量控件
+};
+
+enum x9s3_icon_id {
+    X9S3_ICON_NONE         = 0,
+
+    // 顶部状态栏图标（原生 4× 高清抗锯齿位图）
+    X9S3_ICON_SPEAKER0     = 1,   // 静音 (32x32, 8x8 src)
+    X9S3_ICON_SPEAKER1     = 2,   // 低音量 1波 (32x32)
+    X9S3_ICON_SPEAKER2     = 3,   // 中音量 2波 (32x32)
+    X9S3_ICON_SPEAKER3     = 4,   // 高音量 3波 (32x32)
+    X9S3_ICON_RSSI         = 5,   // 射频天线 (36x32, 9x8 src)
+    X9S3_ICON_ALTITUDE     = 6,   // 高度山峰 (36x32, 9x8 src)
+    X9S3_ICON_SD           = 7,   // SD卡徽章 (44x36, 11x9 src)
+    X9S3_ICON_LOGS         = 8,   // 日志记录徽章 (44x36)
+    X9S3_ICON_TRAINER      = 9,   // 教练主机徽章 (44x36)
+    X9S3_ICON_TRAINEE      = 10,  // 学员从机徽章 (44x36)
+    X9S3_ICON_USB          = 11,  // USB连接徽章 (44x36)
+    X9S3_ICON_REBOOT       = 12,  // 异常重启警告徽章 (44x36)
+
+    // 参数化高清矢量控件（由 ESP32-S3 直接按参数抗锯齿渲染）
+    X9S3_ICON_CHECKBOX     = 16,  // p1: checked(0/1), flags: INVERT=focused (28x28)
+    X9S3_ICON_SLIDER       = 17,  // p1: width_src, p2: value, p3: max, flags: INVERT=focused
+    X9S3_ICON_BATTERY      = 18,  // p1: bars(0..10), p2: blink_hide(0/1) (56x28)
+    X9S3_ICON_RSSI_BARS    = 19,  // p1: bars(0..10), p2: blink_hide(0/1) (52x28)
+    X9S3_ICON_SCROLLBAR    = 20,  // p1: h_src, p2: thumb_ofs_px, p3: thumb_h_px
+
+    // 行内高清符号图标（24x28 基准，随 X9S3_GET_SIZE(flags) 等比抗锯齿缩放）
+    X9S3_ICON_CHECKMARK    = 32,  // 勾选 ✓（复用供 checkbox 内部绘制）
+    X9S3_ICON_DEGREE       = 33,  // ° (CHAR_BW_DEGREE '@')
+    X9S3_ICON_GE           = 34,  // ≥ (CHAR_BW_GREATEREQUAL '}')
+    X9S3_ICON_INVERT_TILDE = 35,  // ~ 反相符号 ('{')
+    X9S3_ICON_ARROW_R      = 36,  // → (CHAR_RIGHT 0x80 / '~' 0x7E)
+    X9S3_ICON_ARROW_L      = 37,  // ← (CHAR_LEFT  0x81 / 0x7F)
+    X9S3_ICON_ARROW_U      = 38,  // ↑ (CHAR_UP    0x82)
+    X9S3_ICON_ARROW_D      = 39,  // ↓ (CHAR_DOWN  0x83)
+    X9S3_ICON_INLINE_SPK   = 40,  // 行内喇叭 (0x84)
+    X9S3_ICON_INLINE_WAVE  = 41,  // 行内声波 (0x85)
+    X9S3_ICON_DELTA        = 42,  // Δ (CHAR_DELTA 0x88)
+    X9S3_ICON_STICK        = 43,  // 摇杆 (CHAR_STICK 0x89)
+    X9S3_ICON_POT          = 44,  // 旋钮 (CHAR_POT 0x8A)
+    X9S3_ICON_SLIDER_SYM   = 45,  // 侧滑杆 (CHAR_SLIDER 0x8B)
+    X9S3_ICON_SWITCH       = 46,  // 拨动开关 (CHAR_SWITCH 0x8C)
+    X9S3_ICON_TRIM         = 47,  // 微调 (CHAR_TRIM 0x8D)
+    X9S3_ICON_INPUT        = 48,  // 输入源 (CHAR_INPUT 0x8E)
+    X9S3_ICON_FUNCTION     = 49,  // 特殊功能 (CHAR_FUNCTION 0x8F)
+    X9S3_ICON_CYC          = 50,  // 直机混控 CYC (CHAR_CYC 0x90)
+    X9S3_ICON_TRAINER_SYM  = 51,  // 教练源 (CHAR_TRAINER 0x91)
+    X9S3_ICON_CHANNEL      = 52,  // 通道源 (CHAR_CHANNEL 0x92)
+    X9S3_ICON_TELEMETRY    = 53,  // 回传遥测 (CHAR_TELEMETRY 0x93)
+    X9S3_ICON_LUA          = 54,  // Lua 脚本 (CHAR_LUA 0x94)
 };
 
 #define X9S3_THEME_COUNT      7
@@ -86,6 +137,16 @@ typedef struct __attribute__((packed)) {
     uint8_t level;   // 灰度 0..15
 } x9s3_fill_t;
 
+typedef struct __attribute__((packed)) {
+    int16_t x;
+    int16_t y;
+    uint8_t icon_id; // enum x9s3_icon_id
+    uint8_t flags;   // X9S3_F_INVERT | X9S3_F_SRC_COORDS | X9S3_MAKE_SIZE(sz)
+    uint8_t p1;      // 控件参数 1
+    uint8_t p2;      // 控件参数 2
+    uint8_t p3;      // 控件参数 3
+} x9s3_icon_t;
+
 // X9FT (STHeiti Medium 28px) ASCII 0x20..0x7E 物理像素步进表（与 ESP32-S3 font.bin 严格一致）
 static inline uint8_t x9s3AsciiAdv28(uint8_t c)
 {
@@ -98,4 +159,52 @@ static inline uint8_t x9s3AsciiAdv28(uint8_t c)
         /* 0x70..0x7E */ 19, 19,  8, 11,  9, 17, 16, 23, 13, 15, 12, 10, 19, 10, 17
     };
     return (c >= 0x20 && c <= 0x7E) ? adv[c - 0x20] : 16;
+}
+
+static inline uint8_t x9s3CharToIcon(uint8_t c)
+{
+    switch (c) {
+    case '@':  return X9S3_ICON_DEGREE;
+    case '{':  return X9S3_ICON_INVERT_TILDE;
+    case '}':  return X9S3_ICON_GE;
+    case '~':  return X9S3_ICON_ARROW_R;
+    case 0x7F: return X9S3_ICON_ARROW_L;
+    case 0x80: return X9S3_ICON_ARROW_R;
+    case 0x81: return X9S3_ICON_ARROW_L;
+    case 0x82: return X9S3_ICON_ARROW_U;
+    case 0x83: return X9S3_ICON_ARROW_D;
+    case 0x84: return X9S3_ICON_INLINE_SPK;
+    case 0x85: return X9S3_ICON_INLINE_WAVE;
+    case 0x88: return X9S3_ICON_DELTA;
+    case 0x89: return X9S3_ICON_STICK;
+    case 0x8A: return X9S3_ICON_POT;
+    case 0x8B: return X9S3_ICON_SLIDER_SYM;
+    case 0x8C: return X9S3_ICON_SWITCH;
+    case 0x8D: return X9S3_ICON_TRIM;
+    case 0x8E: return X9S3_ICON_INPUT;
+    case 0x8F: return X9S3_ICON_FUNCTION;
+    case 0x90: return X9S3_ICON_CYC;
+    case 0x91: return X9S3_ICON_TRAINER_SYM;
+    case 0x92: return X9S3_ICON_CHANNEL;
+    case 0x93: return X9S3_ICON_TELEMETRY;
+    case 0x94: return X9S3_ICON_LUA;
+    default:   return X9S3_ICON_NONE;
+    }
+}
+
+static inline uint8_t x9s3IconBaseW28(uint8_t iconId)
+{
+    switch (iconId) {
+    case X9S3_ICON_DEGREE:      return 18;
+    case X9S3_ICON_ARROW_U:
+    case X9S3_ICON_ARROW_D:
+    case X9S3_ICON_INLINE_SPK:
+    case X9S3_ICON_INLINE_WAVE: return 20;
+    default:                    return 24;
+    }
+}
+
+static inline int x9s3IsPlainHdAscii(uint8_t c)
+{
+    return (c >= 0x20 && c <= 0x7E) && (x9s3CharToIcon(c) == X9S3_ICON_NONE);
 }

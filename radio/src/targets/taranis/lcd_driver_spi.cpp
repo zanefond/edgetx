@@ -366,6 +366,32 @@ void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len,
   }
 }
 
+void st7701s3QueueIcon(coord_t x, coord_t y, uint8_t iconId, uint8_t flags, uint8_t p1, uint8_t p2, uint8_t p3)
+{
+  if (iconId == X9S3_ICON_NONE || x >= LCD_W || y >= LCD_H) {
+    return;
+  }
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_icon_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_ICON;
+  dst[1] = (uint8_t)sizeof(x9s3_icon_t);
+  uint16_t ux = (uint16_t)(int16_t)x;
+  uint16_t uy = (uint16_t)(int16_t)y;
+  dst[2] = (uint8_t)(ux & 0xFF);
+  dst[3] = (uint8_t)(ux >> 8);
+  dst[4] = (uint8_t)(uy & 0xFF);
+  dst[5] = (uint8_t)(uy >> 8);
+  dst[6] = iconId;
+  dst[7] = flags;
+  dst[8] = p1;
+  dst[9] = p2;
+  dst[10] = p3;
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3InvertLine(int8_t line)
 {
   if (line < 0 || line >= LCD_LINES) {
@@ -385,6 +411,11 @@ void st7701s3InvertLine(int8_t line)
       int16_t ry = (int16_t)((uint16_t)pay[off + 4] | ((uint16_t)pay[off + 5] << 8));
       if (ry >= y0 && ry < y1) {
         pay[off + 6] ^= X9S3_F_INVERT;
+      }
+    } else if (rtype == X9S3_REC_ICON && rlen >= sizeof(x9s3_icon_t)) {
+      int16_t ry = (int16_t)((uint16_t)pay[off + 4] | ((uint16_t)pay[off + 5] << 8));
+      if (ry >= y0 && ry < y1) {
+        pay[off + 7] ^= X9S3_F_INVERT;
       }
     }
     off += (uint16_t)(2 + rlen);

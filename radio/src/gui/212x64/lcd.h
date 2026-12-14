@@ -44,6 +44,7 @@ constexpr coord_t MARKER_WIDTH      = 5;
 #if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
 void st7701s3ResetFrame();
 void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len, uint8_t flags);
+void st7701s3QueueIcon(coord_t x, coord_t y, uint8_t iconId, uint8_t flags, uint8_t p1 = 0, uint8_t p2 = 0, uint8_t p3 = 0);
 void st7701s3InvertLine(int8_t line);
 uint8_t st7701s3GetThemeId();
 #endif

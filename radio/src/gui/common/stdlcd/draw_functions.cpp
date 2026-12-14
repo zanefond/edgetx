@@ -24,6 +24,9 @@
 
 #include "hal/adc_driver.h"
 #include "analogs.h"
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+  #include "st7701_s3_protocol.h"
+#endif
 
 #if defined(MULTIMODULE)
 void lcdDrawMultiProtocolString(coord_t x, coord_t y, uint8_t moduleIdx, uint8_t protocol, LcdFlags flags)
@@ -544,15 +547,25 @@ void drawSource(coord_t x, coord_t y, mixsrc_t idx, LcdFlags att)
       x = lcdLastLeftPos - 5;
       if (inverted)
         lcdDrawChar(x-5, y, '-');
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+      lcdDrawFilledRect(x-1, y, 5, 7, SOLID, FORCE);
+      lcdDrawChar(x, y+1, CHR_INPUT, RIGHT|TINSIZE|INVERS);
+#else
       lcdDrawChar(x, y+1, CHR_INPUT, RIGHT|TINSIZE);
       lcdDrawSolidFilledRect(x-1, y, 5, 7);
+#endif
     } else {
       if (inverted) {
         lcdDrawChar(x-1, y, '-');
         x += 3;
       }
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+      lcdDrawFilledRect(x, y, 5, 7, SOLID, FORCE);
+      lcdDrawChar(x+1, y+1, CHR_INPUT, TINSIZE|INVERS);
+#else
       lcdDrawChar(x+1, y+1, CHR_INPUT, TINSIZE);
       lcdDrawSolidFilledRect(x, y, 5, 7);
+#endif
       if (g_model.inputNames[aidx-MIXSRC_FIRST_INPUT][0])
         lcdDrawSizedText(x+6, y, g_model.inputNames[aidx-MIXSRC_FIRST_INPUT], LEN_INPUT_NAME, att);
       else
@@ -569,8 +582,13 @@ void drawSource(coord_t x, coord_t y, mixsrc_t idx, LcdFlags att)
         x = lcdLastLeftPos - 4;
         if (inverted)
           lcdDrawChar(x-5, y, '-');
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+        lcdDrawFilledRect(x-1, y, 5, 7, SOLID, FORCE);
+        lcdDrawChar(x, y+1, '1'+qr.quot, TINSIZE|INVERS);
+#else
         lcdDrawChar(x, y+1, '1'+qr.quot, TINSIZE);
         lcdDrawFilledRect(x-1, y, 5, 7, SOLID);
+#endif
       }
       else
 #endif
@@ -589,8 +607,13 @@ void drawSource(coord_t x, coord_t y, mixsrc_t idx, LcdFlags att)
         x += 3;
       }
       if (qr.quot < MAX_SCRIPTS && qr.rem < scriptInputsOutputs[qr.quot].outputsCount) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+        lcdDrawFilledRect(x, y, 5, 7, SOLID, FORCE);
+        lcdDrawChar(x+1, y+1, '1'+qr.quot, TINSIZE|INVERS);
+#else
         lcdDrawChar(x+1, y+1, '1'+qr.quot, TINSIZE);
         lcdDrawFilledRect(x, y, 5, 7, SOLID);
+#endif
         lcdDrawSizedText(x+5, y, scriptInputsOutputs[qr.quot].outputs[qr.rem].name, att & STREXPANDED ? 9 : 4, att);
       }
       else
@@ -614,6 +637,14 @@ void drawSource(coord_t x, coord_t y, mixsrc_t idx, LcdFlags att)
 
 void drawCheckBox(coord_t x, coord_t y, uint8_t value, LcdFlags attr)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  bool inv = (attr & BLINK) ? BLINK_ON_PHASE : (attr != 0);
+  lcdDrawFilledRect(x, y, 7, 7, SOLID, ERASE);
+  st7701s3QueueIcon(x, y, X9S3_ICON_CHECKBOX,
+                    X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0),
+                    value ? 1 : 0, 0, 0);
+  return;
+#endif
   if (value)
     lcdDrawChar(x+1, y, '#');
   if (attr)
@@ -632,6 +663,26 @@ void drawScreenIndex(uint8_t index, uint8_t count, uint8_t attr)
 
 void drawVerticalScrollbar(coord_t x, coord_t y, coord_t h, uint16_t offset, uint16_t count, uint8_t visible)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (count == 0 || h <= 0) return;
+  uint32_t totalPx = (uint32_t)h * 4;
+  uint32_t yofsPx = (totalPx * offset) / count;
+  uint32_t yhgtPx = (totalPx * visible) / count;
+  if (yhgtPx < 12) yhgtPx = 12;
+  if (yofsPx + yhgtPx > totalPx) {
+    if (yhgtPx >= totalPx) {
+      yofsPx = 0;
+      yhgtPx = totalPx;
+    } else {
+      yofsPx = totalPx - yhgtPx;
+    }
+  }
+  st7701s3QueueIcon(x, y, X9S3_ICON_SCROLLBAR, X9S3_F_SRC_COORDS,
+                    (uint8_t)h,
+                    (uint8_t)(yofsPx > 255 ? 255 : yofsPx),
+                    (uint8_t)(yhgtPx > 255 ? 255 : yhgtPx));
+  return;
+#endif
   lcdDrawVerticalLine(x, y, h, DOTTED);
   coord_t yofs = (h * offset) / count;
   coord_t yhgt = (h * visible) / count;
@@ -679,9 +730,14 @@ void drawStatusLine()
       statusLineTime = 0;
     }
 
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+    lcdDrawFilledRect(0, LCD_H-statusLineHeight, LCD_W, FH, SOLID, FORCE);
+    lcdDrawText(5, LCD_H+1-statusLineHeight, statusLineMsg, INVERS);
+#else
     lcdDrawFilledRect(0, LCD_H-statusLineHeight, LCD_W, FH, SOLID, ERASE);
     lcdDrawText(5, LCD_H+1-statusLineHeight, statusLineMsg);
     lcdDrawFilledRect(0, LCD_H-statusLineHeight, LCD_W, FH, SOLID);
+#endif
   }
 }
 
@@ -701,6 +757,14 @@ void drawGauge(coord_t x, coord_t y, coord_t w, coord_t h, int32_t val, int32_t 
 
 void drawSlider(coord_t x, coord_t y, uint8_t width, uint8_t value, uint8_t max, uint8_t attr)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  bool inv = attr && (!(attr & BLINK) || !BLINK_ON_PHASE);
+  lcdDrawFilledRect(x, y, width, FH - 1, SOLID, ERASE);
+  st7701s3QueueIcon(x, y, X9S3_ICON_SLIDER,
+                    X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0),
+                    width, value, max);
+  return;
+#endif
   lcdDrawChar(x + (value * (width - FWNUM)) / max, y, '$');
   lcdDrawSolidHorizontalLine(x, y + 3, width, FORCE);
   if (attr && (!(attr & BLINK) || !BLINK_ON_PHASE)) {

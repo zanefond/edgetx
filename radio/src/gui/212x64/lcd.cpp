@@ -148,7 +148,7 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
 #if !defined(BOOT)
 #if defined(ST7701_S3_LCD)
       const bool useHdAscii = !(flags & VERTICAL) && (fontsize != XXLSIZE) && !(flags & FIXEDWIDTH);
-      if ((len >= 2 && isCjkUtf8(s)) || (useHdAscii && c >= 0x20 && c <= 0x7E)) {
+      if ((len >= 2 && isCjkUtf8(s)) || (useHdAscii && x9s3IsPlainHdAscii(c))) {
         uint8_t targetPx = (fontsize == TINSIZE) ? 20 :
                            (fontsize == SMLSIZE) ? 24 :
                            (fontsize == MIDSIZE) ? 40 :
@@ -165,7 +165,7 @@ void lcdDrawSizedText(coord_t x, coord_t y, const char * s, uint8_t len, LcdFlag
             physPx += targetPx;
             p += 3;
             runBytes += 3;
-          } else if (useHdAscii && pb >= 0x20 && pb <= 0x7E) {
+          } else if (useHdAscii && x9s3IsPlainHdAscii(pb)) {
             physPx += (uint16_t)((x9s3AsciiAdv28(pb) * targetPx + 14) / 28);
             p++;
             runBytes++;

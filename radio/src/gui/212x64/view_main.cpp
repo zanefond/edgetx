@@ -27,6 +27,9 @@
 
 #include "switches.h"
 #include "input_mapping.h"
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+  #include "st7701_s3_protocol.h"
+#endif
 
 #define BIGSIZE       MIDSIZE
 #define LBOX_CENTERX  (BOX_WIDTH/2 + 16)
@@ -257,13 +260,26 @@ void displayTopBar()
   /* Tx voltage */
   putsVBat(BAR_X+2, BAR_Y+1, LEFT);
   batt_icon_x = lcdLastRightPos;
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  st7701s3QueueIcon(batt_icon_x+FW, BAR_Y+1, X9S3_ICON_BATTERY, X9S3_F_SRC_COORDS,
+                    (uint8_t)GET_TXBATT_BARS(10),
+                    (IS_TXBATT_WARNING() && !BLINK_ON_PHASE) ? 1 : 0, 0);
+#else
   lcdDrawRect(batt_icon_x+FW, BAR_Y+1, 13, 7);
   lcdDrawSolidVerticalLine(batt_icon_x+FW+13, BAR_Y+2, 5);
+#endif
 
   if (TELEMETRY_STREAMING()) {
     /* RSSI */
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3QueueIcon(batt_icon_x+3*FW+3, BAR_Y, X9S3_ICON_RSSI, X9S3_F_SRC_COORDS);
+    st7701s3QueueIcon(batt_icon_x+5*FW, BAR_Y+1, X9S3_ICON_RSSI_BARS, X9S3_F_SRC_COORDS,
+                      (uint8_t)(TELEMETRY_RSSI() / 10),
+                      (TELEMETRY_RSSI() > 0 && TELEMETRY_RSSI() < g_model.rfAlarms.warning && !BLINK_ON_PHASE) ? 1 : 0, 0);
+#else
     LCD_ICON(batt_icon_x+3*FW+3, BAR_Y, ICON_RSSI);
     lcdDrawRect(batt_icon_x+5*FW, BAR_Y+1, 13, 7);
+#endif
 
     /* Rx voltage */
     altitude_icon_x = batt_icon_x+7*FW+3;
@@ -284,7 +300,11 @@ void displayTopBar()
       if (item < MAX_TELEMETRY_SENSORS) {
         TelemetryItem & altitudeItem = telemetryItems[item];
         if (altitudeItem.isAvailable()) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+          st7701s3QueueIcon(altitude_icon_x, BAR_Y, X9S3_ICON_ALTITUDE, X9S3_F_SRC_COORDS);
+#else
           LCD_ICON(altitude_icon_x, BAR_Y, ICON_ALTITUDE);
+#endif
           int32_t value = altitudeItem.value / g_model.telemetrySensors[item].getPrecDivisor();
           drawValueWithUnit(altitude_icon_x+2*FW-1, BAR_Y+1, value, g_model.telemetrySensors[item].unit, LEFT);
         }
@@ -295,32 +315,64 @@ void displayTopBar()
   /* Notifs icons */
   coord_t x = BAR_NOTIFS_X;
   if (isAsteriskDisplayed()) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3QueueIcon(x, BAR_Y, X9S3_ICON_REBOOT, X9S3_F_SRC_COORDS);
+#else
     LCD_NOTIF_ICON(x, ICON_REBOOT);
+#endif
     x -= 12;
   }
 
   if (usbPlugged()) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3QueueIcon(x, BAR_Y, X9S3_ICON_USB, X9S3_F_SRC_COORDS);
+#else
     LCD_NOTIF_ICON(x, ICON_USB);
+#endif
     x -= 12;
   }
 
   if (SLAVE_MODE()) {
     if (is_trainer_dsc_connected()) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+      st7701s3QueueIcon(x, BAR_Y, X9S3_ICON_TRAINEE, X9S3_F_SRC_COORDS);
+#else
       LCD_NOTIF_ICON(x, ICON_TRAINEE);
+#endif
       x -= 12;
     }
   }
   else if (isTrainerConnected()) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3QueueIcon(x, BAR_Y, X9S3_ICON_TRAINER, X9S3_F_SRC_COORDS);
+#else
     LCD_NOTIF_ICON(x, ICON_TRAINER);
+#endif
     x -= 12;
   }
 
   if (isFunctionActive(FUNCTION_LOGS)) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3QueueIcon(x, BAR_Y, X9S3_ICON_LOGS, X9S3_F_SRC_COORDS);
+#else
     LCD_NOTIF_ICON(x, ICON_LOGS);
+#endif
     x -= 12;
   }
 
   /* Audio volume */
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  uint8_t spkIcon;
+  if (requiredSpeakerVolume == 0 || g_eeGeneral.beepMode == e_mode_quiet)
+    spkIcon = X9S3_ICON_SPEAKER0;
+  else if (requiredSpeakerVolume <= 6)
+    spkIcon = X9S3_ICON_SPEAKER1;
+  else if (requiredSpeakerVolume <= 18)
+    spkIcon = X9S3_ICON_SPEAKER2;
+  else
+    spkIcon = X9S3_ICON_SPEAKER3;
+  st7701s3QueueIcon(BAR_VOLUME_X, BAR_Y, spkIcon, X9S3_F_SRC_COORDS);
+#else
   if (requiredSpeakerVolume == 0 || g_eeGeneral.beepMode == e_mode_quiet)
     LCD_ICON(BAR_VOLUME_X, BAR_Y, ICON_SPEAKER0);
   else if (requiredSpeakerVolume <= 6)
@@ -331,6 +383,7 @@ void displayTopBar()
     LCD_ICON(BAR_VOLUME_X, BAR_Y, ICON_SPEAKER2);
   else
     LCD_ICON(BAR_VOLUME_X, BAR_Y, ICON_SPEAKER3);
+#endif
 
   /* RTC time */
   if (rtcIsValid()) drawRtcTime(BAR_TIME_X, BAR_Y+1, LEFT|TIMEBLINK);
@@ -338,6 +391,7 @@ void displayTopBar()
   /* The background */
   lcdDrawFilledRect(BAR_X, BAR_Y, BAR_W, BAR_H, SOLID, FILL_WHITE|GREY(12)|ROUND);
 
+#if !defined(ST7701_S3_LCD) || defined(BOOT) || defined(SIMU)
   /* The inside of the Batt gauge */
   displayTopBarGauge(batt_icon_x+FW, GET_TXBATT_BARS(10), IS_TXBATT_WARNING());
 
@@ -345,6 +399,7 @@ void displayTopBar()
   if (TELEMETRY_RSSI() > 0) {
     displayTopBarGauge(batt_icon_x+5*FW, TELEMETRY_RSSI() / 10, TELEMETRY_RSSI() < g_model.rfAlarms.warning);
   }
+#endif
 }
 
 void displayTimers()
