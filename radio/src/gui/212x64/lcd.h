@@ -45,6 +45,7 @@ constexpr coord_t MARKER_WIDTH      = 5;
 void st7701s3ResetFrame();
 void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len, uint8_t flags);
 void st7701s3InvertLine(int8_t line);
+uint8_t st7701s3GetThemeId();
 #endif
 
 void drawMainControlLabel(coord_t x, coord_t y, uint8_t idx, LcdFlags att=0);

@@ -42,7 +42,7 @@
 #define X9S3_MAX_PAYLOAD      4096
 
 enum x9s3_rec_type {
-    X9S3_REC_THEME         = 0x01, // u8 theme_id (0..4)
+    X9S3_REC_THEME         = 0x01, // u8 theme_id (0..X9S3_THEME_COUNT-1)
     X9S3_REC_BACKLIGHT     = 0x02, // u8 percent (0..100), 0 = off
     X9S3_REC_OVERLAY_CLEAR = 0x03, // (no data) 清除所有叠加层
     X9S3_REC_TEXT          = 0x04, // x9s3_text_t + UTF-8 文本（不含 \0）
@@ -51,11 +51,24 @@ enum x9s3_rec_type {
     X9S3_REC_PING          = 0x07, // (no data) 仅用于主机探测，桥接板串口打印
 };
 
+#define X9S3_THEME_COUNT      7
+
 // 文本/填充坐标：flags 含 X9S3_F_SRC_COORDS 时为 212x64 源坐标（自动 ×4 + origin），
 // 否则为 960x320 横屏逻辑坐标。
 #define X9S3_F_INVERT         0x01  // 反色（深色块上画浅色字）
 #define X9S3_F_SRC_COORDS     0x02
-#define X9S3_F_HALF           0x04  // 半尺寸 14x16（2x2 下采样）
+#define X9S3_F_HALF           0x04  // 兼容旧版：等同于 X9S3_SIZE_SML
+
+// 扩展字号编码（bits 2..4）：与旧版 bit2=X9S3_F_HALF 完全兼容
+#define X9S3_F_SIZE_MASK      0x1C
+#define X9S3_F_SIZE_SHIFT     2
+#define X9S3_SIZE_STD         0     // 标准 28px（对应英文 5x7 ×4 = 28px）
+#define X9S3_SIZE_SML         1     // 小号 24px（对应英文 4x6 ×4 = 24px，flags bit2=1 兼容旧 HALF）
+#define X9S3_SIZE_TINY        2     // 极小 20px（对应英文 3x5 ×4 = 20px）
+#define X9S3_SIZE_MID         3     // 中号 40px（对应英文 8x10 ×4 = 40px）
+#define X9S3_SIZE_DBL         4     // 大号 56px（对应英文 10x14 ×4 = 56px）
+#define X9S3_MAKE_SIZE(sz)    (((uint8_t)(sz) << X9S3_F_SIZE_SHIFT) & X9S3_F_SIZE_MASK)
+#define X9S3_GET_SIZE(fl)     (((fl) & X9S3_F_SIZE_MASK) >> X9S3_F_SIZE_SHIFT)
 
 typedef struct __attribute__((packed)) {
     int16_t x;

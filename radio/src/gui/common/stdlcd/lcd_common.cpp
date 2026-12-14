@@ -154,7 +154,10 @@ uint8_t getTextWidth(const char * s, uint8_t len, LcdFlags flags)
 #if defined(ST7701_S3_LCD) && !defined(BOOT)
   bool unlimited = (len == 0);
   uint32_t fontsize = FONTSIZE(flags);
-  bool half = (fontsize == TINSIZE || fontsize == SMLSIZE);
+  uint8_t cjkCharW = (fontsize == TINSIZE) ? 5 :
+                     (fontsize == SMLSIZE) ? 6 :
+                     (fontsize == MIDSIZE) ? 10 :
+                     (fontsize == DBLSIZE) ? 14 : 7;
   while (s && *s && (unlimited || len > 0)) {
     uint8_t cjkCount = 0;
     const char * p = s;
@@ -172,7 +175,7 @@ uint8_t getTextWidth(const char * s, uint8_t len, LcdFlags flags)
       if (!unlimited) rem -= 3;
     }
     if (cjkCount > 0) {
-      width += half ? (uint8_t)((cjkCount * 7 + 1) / 2) : (uint8_t)(cjkCount * 7);
+      width += (uint8_t)(cjkCount * cjkCharW);
       s = p;
       if (!unlimited) len = rem;
       continue;

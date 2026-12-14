@@ -314,6 +314,15 @@ static uint8_t st7701s3GetBacklightPercent()
 #endif
 }
 
+uint8_t st7701s3GetThemeId()
+{
+  uint8_t c = g_eeGeneral.contrast;
+  if (c >= LCD_CONTRAST_MIN && c < LCD_CONTRAST_MIN + X9S3_THEME_COUNT) {
+    return (uint8_t)(c - LCD_CONTRAST_MIN);
+  }
+  return 5; // 旧默认 contrast=25 等存档默认使用 极客青 (5)
+}
+
 void st7701s3ResetFrame()
 {
   uint8_t * pay = x9s3Buf + X9S3_HDR_LEN;
@@ -327,7 +336,7 @@ void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len,
   if (!utf8 || utf8Len == 0 || x >= LCD_W || y >= LCD_H) {
     return;
   }
-  // Reserve 3 bytes for X9S3_REC_BACKLIGHT; cap per-record text at 95 bytes (bridge MAX_TEXT_BYTES - 1)
+  // Reserve 6 bytes for X9S3_REC_THEME + X9S3_REC_BACKLIGHT; cap per-record text at 95 bytes
   while (utf8Len > 0) {
     uint8_t chunk = (utf8Len > 95) ? 95 : utf8Len;
     if (utf8Len > 95) {
@@ -337,7 +346,7 @@ void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len,
       if (chunk == 0) break;
     }
     uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_text_t) + chunk);
-    if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 3) {
+    if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
       break;
     }
     uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -384,6 +393,13 @@ void st7701s3InvertLine(int8_t line)
 
 static void st7701s3SendPacket()
 {
+  if (x9s3PayloadLen + 3 <= X9S3_MAX_PAYLOAD) {
+    uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+    dst[0] = X9S3_REC_THEME;
+    dst[1] = 1;
+    dst[2] = st7701s3GetThemeId();
+    x9s3PayloadLen += 3;
+  }
   if (x9s3PayloadLen + 3 <= X9S3_MAX_PAYLOAD) {
     uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
     dst[0] = X9S3_REC_BACKLIGHT;

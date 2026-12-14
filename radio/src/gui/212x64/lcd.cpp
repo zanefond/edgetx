@@ -66,12 +66,19 @@ static void lcdDrawCjkRun(coord_t x, coord_t y, const char * s, uint8_t cjkCount
   }
 
   uint32_t fontsize = FONTSIZE(flags);
-  bool half = (fontsize == TINSIZE || fontsize == SMLSIZE);
-  uint8_t runW = half ? (uint8_t)((cjkCount * 7 + 1) / 2) : (uint8_t)(cjkCount * 7);
-  uint8_t logH = (fontsize == TINSIZE) ? 5 :
-                 (fontsize == SMLSIZE) ? 6 :
-                 (fontsize == MIDSIZE) ? 10 :
-                 (fontsize == DBLSIZE) ? 16 : 7;
+  uint8_t charW, logH, szCode;
+  if (fontsize == TINSIZE) {
+    charW = 5; logH = 5; szCode = X9S3_SIZE_TINY;
+  } else if (fontsize == SMLSIZE) {
+    charW = 6; logH = 6; szCode = X9S3_SIZE_SML;
+  } else if (fontsize == MIDSIZE) {
+    charW = 10; logH = 10; szCode = X9S3_SIZE_MID;
+  } else if (fontsize == DBLSIZE) {
+    charW = 14; logH = 14; szCode = X9S3_SIZE_DBL;
+  } else {
+    charW = 7; logH = 7; szCode = X9S3_SIZE_STD;
+  }
+  uint8_t runW = (uint8_t)(cjkCount * charW);
 
   if (!blink) {
     int8_t startDx = (inv && x > 0 && !afterCjk) ? -1 : 0;
@@ -85,14 +92,11 @@ static void lcdDrawCjkRun(coord_t x, coord_t y, const char * s, uint8_t cjkCount
     }
 
 #if !defined(SIMU)
-    coord_t txY = y;
-    if (fontsize == SMLSIZE) txY = y + 1;
-    else if (fontsize == MIDSIZE) txY = y + 2;
-    else if (fontsize == DBLSIZE) txY = y + 4;
-    uint8_t txFlags = X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0) | (half ? X9S3_F_HALF : 0);
-    st7701s3QueueText(x, txY, s, (uint8_t)(cjkCount * 3), txFlags);
+    uint8_t txFlags = X9S3_F_SRC_COORDS | (inv ? X9S3_F_INVERT : 0) | X9S3_MAKE_SIZE(szCode);
+    st7701s3QueueText(x, y, s, (uint8_t)(cjkCount * 3), txFlags);
 #else
     (void)s;
+    (void)szCode;
 #endif
   }
 

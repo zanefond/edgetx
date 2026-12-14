@@ -566,6 +566,32 @@ void menuRadioSetup(event_t event)
         break;
 
       case ITEM_RADIO_SETUP_CONTRAST:
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+      {
+        static const char * const kThemeNames[7] = {
+#if defined(TRANSLATIONS_CN)
+          "经典白", "暗夜白", "原厂蓝", "琥珀金", "翡翠绿", "极客青", "晴空蓝"
+#else
+          "Classic", "Dark", "Blue", "Amber", "Green", "Cyber", "Ocean"
+#endif
+        };
+#if defined(TRANSLATIONS_CN)
+        lcdDrawTextIndented(y, "屏幕主题");
+#else
+        lcdDrawTextIndented(y, "Theme");
+#endif
+        uint8_t tid = st7701s3GetThemeId();
+        lcdDrawText(RADIO_SETUP_2ND_COLUMN, y, kThemeNames[tid], attr);
+        if (attr) {
+          uint8_t next = (uint8_t)checkIncDec(event, tid, 0, 6, EE_GENERAL);
+          if (next != tid) {
+            g_eeGeneral.contrast = LCD_CONTRAST_MIN + next;
+            storageDirty(EE_GENERAL);
+          }
+        }
+        break;
+      }
+#else
         lcdDrawTextIndented(y, STR_CONTRAST);
         lcdDrawNumber(RADIO_SETUP_2ND_COLUMN, y, g_eeGeneral.contrast, attr|LEFT);
         if (attr) {
@@ -573,6 +599,7 @@ void menuRadioSetup(event_t event)
           lcdSetContrast();
         }
         break;
+#endif
 
 #if defined(PCBX9DP) || defined(PCBX9E)
       case ITEM_RADIO_SETUP_BACKLIGHT_COLOR:
