@@ -131,6 +131,7 @@ enum x9s3_icon_id {
 #define X9S3_F_INVERT         0x01  // 反色（深色块上画浅色字）
 #define X9S3_F_SRC_COORDS     0x02
 #define X9S3_F_HALF           0x04  // 兼容旧版：等同于 X9S3_SIZE_SML
+#define X9S3_F_ERASE_BLIT     0x80  // X9S3_REC_FILL 专用：从主机帧重绘该矩形（擦除下层叠层，保留弹窗边框/高亮）
 
 // 扩展字号编码（bits 2..4）：与旧版 bit2=X9S3_F_HALF 完全兼容
 #define X9S3_F_SIZE_MASK      0x1C

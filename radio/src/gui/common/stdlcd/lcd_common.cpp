@@ -606,6 +606,7 @@ void lcdDrawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t pat, 
 {
 #if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
   const bool isXorSolid = (pat == SOLID) && !(att & (ERASE | FORCE | FILL_WHITE)) && (COLOUR_MASK(att) == 0);
+  const bool isEraseSolid = (pat == SOLID) && ((att & ERASE) != 0);
 #endif
   for (coord_t i=y; i<y+h; i++) {    // cast to coord_t needed otherwise (y+h) is promoted to int (see #5055)
     if ((att&ROUND) && (i==y || i==y+h-1))
@@ -617,6 +618,8 @@ void lcdDrawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t pat, 
 #if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
   if (isXorSolid) {
     st7701s3InvertRect(x, y, w, h);
+  } else if (isEraseSolid && w >= 8 && h >= 8) {
+    st7701s3QueueFill(x, y, w, h, X9S3_F_SRC_COORDS | X9S3_F_ERASE_BLIT, 0);
   }
 #endif
 }

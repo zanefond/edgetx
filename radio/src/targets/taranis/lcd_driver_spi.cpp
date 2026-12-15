@@ -331,6 +331,31 @@ void st7701s3ResetFrame()
   x9s3PayloadLen = 2;
 }
 
+void st7701s3QueueFill(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t flags, uint8_t level)
+{
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_fill_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_FILL;
+  dst[1] = (uint8_t)sizeof(x9s3_fill_t);
+  uint16_t ux = (uint16_t)(int16_t)x;
+  uint16_t uy = (uint16_t)(int16_t)y;
+  uint16_t uw = (uint16_t)(int16_t)w;
+  uint16_t uh = (uint16_t)(int16_t)h;
+  dst[2]  = (uint8_t)(ux & 0xFF); dst[3]  = (uint8_t)(ux >> 8);
+  dst[4]  = (uint8_t)(uy & 0xFF); dst[5]  = (uint8_t)(uy >> 8);
+  dst[6]  = (uint8_t)(uw & 0xFF); dst[7]  = (uint8_t)(uw >> 8);
+  dst[8]  = (uint8_t)(uh & 0xFF); dst[9]  = (uint8_t)(uh >> 8);
+  dst[10] = flags;
+  dst[11] = level & 0x0F;
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len, uint8_t flags)
 {
   if (!utf8 || utf8Len == 0 || x >= LCD_W || y >= LCD_H) {
