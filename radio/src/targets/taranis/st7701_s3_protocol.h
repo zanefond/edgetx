@@ -44,12 +44,34 @@
 enum x9s3_rec_type {
     X9S3_REC_THEME         = 0x01, // u8 theme_id (0..X9S3_THEME_COUNT-1)
     X9S3_REC_BACKLIGHT     = 0x02, // u8 percent (0..100), 0 = off
-    X9S3_REC_OVERLAY_CLEAR = 0x03, // (no data) 清除所有叠加层
+    X9S3_REC_OVERLAY_CLEAR = 0x03, // (no data) 清除所有叠加层（同时退出本帧 HD 全彩模式）
     X9S3_REC_TEXT          = 0x04, // x9s3_text_t + UTF-8 文本（不含 \0）
     X9S3_REC_FILL          = 0x05, // x9s3_fill_t ：以灰度填充矩形（用于擦除主机低清汉字区域）
     X9S3_REC_ORIGIN        = 0x06, // i16 x, i16 y ：修改 4x 放大图在 960x320 中的位置
     X9S3_REC_PING          = 0x07, // (no data) 仅用于主机探测，桥接板串口打印
     X9S3_REC_ICON          = 0x08, // x9s3_icon_t ：高清抗锯齿图标与矢量控件
+    X9S3_REC_HD_BEGIN      = 0x09, // x9s3_hd_begin_t ：开启本帧 904x276 16色全彩 HD 模式
+    X9S3_REC_PALETTE       = 0x0A, // uint16_t rgb565[16] (32B) ：本帧自定义 16 色 RGB565 调色板
+    X9S3_REC_HD_PRIM       = 0x0B, // x9s3_hd_prim_t ：904x276 高清彩色矢量图元
+    X9S3_REC_HD_TEXT       = 0x0C, // x9s3_hd_text_t + UTF-8 ：904x276 高清彩色文字（支持对齐）
+};
+
+#define X9S3_HD_OX            28
+#define X9S3_HD_OY            22
+#define X9S3_HD_W             904
+#define X9S3_HD_H             276
+#define X9S3_HD_PAL_COUNT     4
+
+enum x9s3_hd_prim_kind {
+    X9S3_PRIM_FILL_RECT   = 1,
+    X9S3_PRIM_RECT        = 2,
+    X9S3_PRIM_ROUND_RECT  = 3,
+    X9S3_PRIM_LINE        = 4,
+    X9S3_PRIM_CIRCLE      = 5,
+    X9S3_PRIM_ARC         = 6,
+    X9S3_PRIM_BAR         = 7,
+    X9S3_PRIM_TRI         = 8,
+    X9S3_PRIM_HORIZON     = 9,
 };
 
 enum x9s3_icon_id {
@@ -121,6 +143,18 @@ enum x9s3_icon_id {
 #define X9S3_MAKE_SIZE(sz)    (((uint8_t)(sz) << X9S3_F_SIZE_SHIFT) & X9S3_F_SIZE_MASK)
 #define X9S3_GET_SIZE(fl)     (((fl) & X9S3_F_SIZE_MASK) >> X9S3_F_SIZE_SHIFT)
 
+#define X9S3_F_ALIGN_MASK     0x60
+#define X9S3_F_ALIGN_SHIFT    5
+#define X9S3_ALIGN_LEFT       0
+#define X9S3_ALIGN_CENTER     1
+#define X9S3_ALIGN_RIGHT      2
+#define X9S3_MAKE_ALIGN(al)   (((uint8_t)(al) << X9S3_F_ALIGN_SHIFT) & X9S3_F_ALIGN_MASK)
+#define X9S3_GET_ALIGN(fl)    (((fl) & X9S3_F_ALIGN_MASK) >> X9S3_F_ALIGN_SHIFT)
+
+#define X9S3_BAR_VERTICAL     0x80
+#define X9S3_BAR_BIPOLAR      0x40
+#define X9S3_BAR_RADIUS_MASK  0x0F
+
 typedef struct __attribute__((packed)) {
     int16_t x;
     int16_t y;
@@ -146,6 +180,31 @@ typedef struct __attribute__((packed)) {
     uint8_t p2;      // 控件参数 2
     uint8_t p3;      // 控件参数 3
 } x9s3_icon_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t pal_id;  // 0..X9S3_HD_PAL_COUNT-1
+    uint8_t bg;      // 0..15
+} x9s3_hd_begin_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t kind;    // enum x9s3_hd_prim_kind
+    uint8_t color;   // 0..15 (HORIZON: lo4=sky, hi4=gnd)
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+    uint8_t p1;
+    uint8_t p2;
+    uint8_t p3;
+} x9s3_hd_prim_t;
+
+typedef struct __attribute__((packed)) {
+    int16_t x;
+    int16_t y;
+    uint8_t flags;   // X9S3_MAKE_SIZE(sz) | X9S3_MAKE_ALIGN(al)
+    uint8_t color;   // 0..15
+    // uint8_t utf8[rlen - 6];
+} x9s3_hd_text_t;
 
 // X9FT (STHeiti Medium 28px) ASCII 0x20..0x7E 物理像素步进表（与 ESP32-S3 font.bin 严格一致）
 static inline uint8_t x9s3AsciiAdv28(uint8_t c)

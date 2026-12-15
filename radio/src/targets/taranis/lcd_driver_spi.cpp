@@ -392,6 +392,87 @@ void st7701s3QueueIcon(coord_t x, coord_t y, uint8_t iconId, uint8_t flags, uint
   x9s3PayloadLen += recBytes;
 }
 
+void st7701s3QueueHdBegin(uint8_t palId, uint8_t bg)
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_hd_begin_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_HD_BEGIN;
+  dst[1] = (uint8_t)sizeof(x9s3_hd_begin_t);
+  dst[2] = palId;
+  dst[3] = bg & 0x0F;
+  x9s3PayloadLen += recBytes;
+}
+
+void st7701s3QueuePalette(const uint16_t pal[16])
+{
+  const uint16_t recBytes = 2 + 32;
+  if (!pal || x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_PALETTE;
+  dst[1] = 32;
+  for (int i = 0; i < 16; i++) {
+    dst[2 + i * 2]     = (uint8_t)(pal[i] & 0xFF);
+    dst[2 + i * 2 + 1] = (uint8_t)(pal[i] >> 8);
+  }
+  x9s3PayloadLen += recBytes;
+}
+
+void st7701s3QueueHdPrim(uint8_t kind, uint8_t color, int16_t x, int16_t y, int16_t w, int16_t h,
+                         uint8_t p1, uint8_t p2, uint8_t p3)
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_hd_prim_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_HD_PRIM;
+  dst[1] = (uint8_t)sizeof(x9s3_hd_prim_t);
+  dst[2] = kind;
+  dst[3] = color;
+  uint16_t ux = (uint16_t)x, uy = (uint16_t)y, uw = (uint16_t)w, uh = (uint16_t)h;
+  dst[4]  = (uint8_t)(ux & 0xFF); dst[5]  = (uint8_t)(ux >> 8);
+  dst[6]  = (uint8_t)(uy & 0xFF); dst[7]  = (uint8_t)(uy >> 8);
+  dst[8]  = (uint8_t)(uw & 0xFF); dst[9]  = (uint8_t)(uw >> 8);
+  dst[10] = (uint8_t)(uh & 0xFF); dst[11] = (uint8_t)(uh >> 8);
+  dst[12] = p1;
+  dst[13] = p2;
+  dst[14] = p3;
+  x9s3PayloadLen += recBytes;
+}
+
+void st7701s3QueueHdText(int16_t x, int16_t y, const char * utf8, uint8_t utf8Len, uint8_t flags, uint8_t color)
+{
+  if (!utf8 || utf8Len == 0) {
+    return;
+  }
+  if (utf8Len > 90) {
+    utf8Len = 90;
+    while (utf8Len > 0 && ((uint8_t)utf8[utf8Len] & 0xC0) == 0x80) {
+      utf8Len--;
+    }
+    if (utf8Len == 0) return;
+  }
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_hd_text_t) + utf8Len);
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_HD_TEXT;
+  dst[1] = (uint8_t)(sizeof(x9s3_hd_text_t) + utf8Len);
+  uint16_t ux = (uint16_t)x, uy = (uint16_t)y;
+  dst[2] = (uint8_t)(ux & 0xFF); dst[3] = (uint8_t)(ux >> 8);
+  dst[4] = (uint8_t)(uy & 0xFF); dst[5] = (uint8_t)(uy >> 8);
+  dst[6] = flags;
+  dst[7] = color & 0x0F;
+  memcpy(dst + 8, utf8, utf8Len);
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h)
 {
   if (w <= 0 || h <= 0) {

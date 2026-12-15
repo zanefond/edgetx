@@ -26,6 +26,9 @@
 #include "edgetx.h"
 #include "lua_api.h"
 #include "lua_states.h"
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+#include "st7701_s3_protocol.h"
+#endif
 
 /*luadoc
 @function lcd.refresh()
@@ -626,6 +629,252 @@ static int luaLcdDrawCombobox(lua_State *L)
   return 0;
 }
 
+// ---- ST7701S + ESP32-S3 4.58" 904x276 16色全彩高清绘图扩展 API ----
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+static inline int hdClampInt(int v, int lo, int hi)
+{
+  return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+#endif
+
+static int luaLcdHdInfo(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  lua_pushinteger(L, X9S3_HD_W);
+  lua_pushinteger(L, X9S3_HD_H);
+  lua_pushinteger(L, 16);
+  return 3;
+#else
+  lua_pushnil(L);
+  return 1;
+#endif
+}
+
+static int luaLcdHdBegin(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int palId = hdClampInt(luaL_optinteger(L, 1, 0), 0, X9S3_HD_PAL_COUNT - 1);
+  int bgCol = luaL_optinteger(L, 2, 0) & 0x0F;
+  lcdClear();
+  st7701s3QueueHdBegin((uint8_t)palId, (uint8_t)bgCol);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdPalette(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  uint16_t pal[16] = {0};
+  for (int i = 0; i < 16; i++) {
+    lua_rawgeti(L, 1, i + 1);
+    uint32_t c = (uint32_t)luaL_optinteger(L, -1, 0);
+    lua_pop(L, 1);
+    pal[i] = (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
+  }
+  st7701s3QueuePalette(pal);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdFillRect(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y = (int16_t)luaL_checkinteger(L, 2);
+  int16_t w = (int16_t)luaL_checkinteger(L, 3);
+  int16_t h = (int16_t)luaL_checkinteger(L, 4);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 5) & 0x0F);
+  st7701s3QueueHdPrim(X9S3_PRIM_FILL_RECT, col, x, y, w, h);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdRect(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y = (int16_t)luaL_checkinteger(L, 2);
+  int16_t w = (int16_t)luaL_checkinteger(L, 3);
+  int16_t h = (int16_t)luaL_checkinteger(L, 4);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 5) & 0x0F);
+  uint8_t thick = (uint8_t)hdClampInt(luaL_optinteger(L, 6, 2), 1, 12);
+  st7701s3QueueHdPrim(X9S3_PRIM_RECT, col, x, y, w, h, thick);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdRoundRect(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y = (int16_t)luaL_checkinteger(L, 2);
+  int16_t w = (int16_t)luaL_checkinteger(L, 3);
+  int16_t h = (int16_t)luaL_checkinteger(L, 4);
+  uint8_t r = (uint8_t)hdClampInt(luaL_checkinteger(L, 5), 0, 64);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 6) & 0x0F);
+  uint8_t filled = lua_isnoneornil(L, 7) ? 1 : (lua_toboolean(L, 7) ? 1 : 0);
+  uint8_t thick = (uint8_t)hdClampInt(luaL_optinteger(L, 8, 2), 1, 12);
+  st7701s3QueueHdPrim(X9S3_PRIM_ROUND_RECT, col, x, y, w, h, r, filled, thick);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdLine(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x0 = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y0 = (int16_t)luaL_checkinteger(L, 2);
+  int16_t x1 = (int16_t)luaL_checkinteger(L, 3);
+  int16_t y1 = (int16_t)luaL_checkinteger(L, 4);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 5) & 0x0F);
+  uint8_t thick = (uint8_t)hdClampInt(luaL_optinteger(L, 6, 2), 1, 12);
+  st7701s3QueueHdPrim(X9S3_PRIM_LINE, col, x0, y0, x1, y1, thick);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdCircle(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t cx = (int16_t)luaL_checkinteger(L, 1);
+  int16_t cy = (int16_t)luaL_checkinteger(L, 2);
+  int16_t r  = (int16_t)luaL_checkinteger(L, 3);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 4) & 0x0F);
+  uint8_t filled = lua_isnoneornil(L, 5) ? 0 : (lua_toboolean(L, 5) ? 1 : 0);
+  uint8_t thick = (uint8_t)hdClampInt(luaL_optinteger(L, 6, 2), 1, 12);
+  st7701s3QueueHdPrim(X9S3_PRIM_CIRCLE, col, cx, cy, r, 0, filled, thick);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdArc(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t cx = (int16_t)luaL_checkinteger(L, 1);
+  int16_t cy = (int16_t)luaL_checkinteger(L, 2);
+  int16_t r  = (int16_t)luaL_checkinteger(L, 3);
+  int16_t thick = (int16_t)hdClampInt(luaL_checkinteger(L, 4), 1, 40);
+  int startDeg = ((luaL_checkinteger(L, 5) % 360) + 360) % 360;
+  int sweepDeg = hdClampInt(luaL_checkinteger(L, 6), 0, 360);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 7) & 0x0F);
+  st7701s3QueueHdPrim(X9S3_PRIM_ARC, col, cx, cy, r, thick,
+                      (uint8_t)(startDeg / 2), (uint8_t)(sweepDeg / 2));
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdBar(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y = (int16_t)luaL_checkinteger(L, 2);
+  int16_t w = (int16_t)luaL_checkinteger(L, 3);
+  int16_t h = (int16_t)luaL_checkinteger(L, 4);
+  int pct = luaL_checkinteger(L, 5);
+  uint8_t fg = (uint8_t)(luaL_checkinteger(L, 6) & 0x0F);
+  uint8_t bg = (uint8_t)(luaL_optinteger(L, 7, 2) & 0x0F);
+  uint8_t flags = (uint8_t)(luaL_optinteger(L, 8, 4) & 0xFF);
+  uint8_t encPct;
+  if (flags & X9S3_BAR_BIPOLAR) {
+    encPct = (uint8_t)(hdClampInt(pct, -100, 100) + 100);
+  } else {
+    encPct = (uint8_t)hdClampInt(pct, 0, 100);
+  }
+  st7701s3QueueHdPrim(X9S3_PRIM_BAR, fg, x, y, w, h, bg, encPct, flags);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdTri(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t cx = (int16_t)luaL_checkinteger(L, 1);
+  int16_t cy = (int16_t)luaL_checkinteger(L, 2);
+  int16_t size = (int16_t)luaL_checkinteger(L, 3);
+  int16_t ang = (int16_t)(((luaL_checkinteger(L, 4) % 360) + 360) % 360);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 5) & 0x0F);
+  uint8_t filled = lua_isnoneornil(L, 6) ? 1 : (lua_toboolean(L, 6) ? 1 : 0);
+  st7701s3QueueHdPrim(X9S3_PRIM_TRI, col, cx, cy, size, ang, filled);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdHorizon(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y = (int16_t)luaL_checkinteger(L, 2);
+  int16_t w = (int16_t)luaL_checkinteger(L, 3);
+  int16_t h = (int16_t)luaL_checkinteger(L, 4);
+  int pitch = hdClampInt(luaL_checkinteger(L, 5), -90, 90);
+  int roll  = hdClampInt(luaL_checkinteger(L, 6), -180, 180);
+  uint8_t skyCol  = (uint8_t)(luaL_optinteger(L, 7, 7) & 0x0F);
+  uint8_t gndCol  = (uint8_t)(luaL_optinteger(L, 8, 9) & 0x0F);
+  uint8_t lineCol = (uint8_t)(luaL_optinteger(L, 9, 5) & 0x0F);
+  uint8_t wingCol = (uint8_t)(luaL_optinteger(L, 10, 12) & 0x0F);
+  st7701s3QueueHdPrim(X9S3_PRIM_HORIZON,
+                      (uint8_t)(skyCol | (gndCol << 4)),
+                      x, y, w, h,
+                      (uint8_t)(pitch + 90),
+                      (uint8_t)(roll / 2 + 90),
+                      (uint8_t)(lineCol | (wingCol << 4)));
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
+static int luaLcdHdText(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y = (int16_t)luaL_checkinteger(L, 2);
+  size_t len = 0;
+  const char * str = luaL_checklstring(L, 3, &len);
+  uint8_t col = (uint8_t)(luaL_checkinteger(L, 4) & 0x0F);
+  uint8_t sz  = (uint8_t)hdClampInt(luaL_optinteger(L, 5, 0), 0, 4);
+  uint8_t al  = (uint8_t)hdClampInt(luaL_optinteger(L, 6, 0), 0, 2);
+  uint8_t flags = (uint8_t)(X9S3_MAKE_SIZE(sz) | X9S3_MAKE_ALIGN(al));
+  st7701s3QueueHdText(x, y, str, (uint8_t)(len > 90 ? 90 : len), flags, col);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
 extern "C" {
 LROT_BEGIN(lcdlib, NULL, 0)
   LROT_FUNCENTRY( refresh, luaLcdRefresh )
@@ -648,6 +897,19 @@ LROT_BEGIN(lcdlib, NULL, 0)
   LROT_FUNCENTRY( drawPixmap, luaLcdDrawPixmap )
   LROT_FUNCENTRY( drawScreenTitle, luaLcdDrawScreenTitle )
   LROT_FUNCENTRY( drawCombobox, luaLcdDrawCombobox )
+  LROT_FUNCENTRY( hdInfo, luaLcdHdInfo )
+  LROT_FUNCENTRY( hdBegin, luaLcdHdBegin )
+  LROT_FUNCENTRY( hdPalette, luaLcdHdPalette )
+  LROT_FUNCENTRY( hdFillRect, luaLcdHdFillRect )
+  LROT_FUNCENTRY( hdRect, luaLcdHdRect )
+  LROT_FUNCENTRY( hdRoundRect, luaLcdHdRoundRect )
+  LROT_FUNCENTRY( hdLine, luaLcdHdLine )
+  LROT_FUNCENTRY( hdCircle, luaLcdHdCircle )
+  LROT_FUNCENTRY( hdArc, luaLcdHdArc )
+  LROT_FUNCENTRY( hdBar, luaLcdHdBar )
+  LROT_FUNCENTRY( hdTri, luaLcdHdTri )
+  LROT_FUNCENTRY( hdHorizon, luaLcdHdHorizon )
+  LROT_FUNCENTRY( hdText, luaLcdHdText )
 LROT_END(lcdlib, NULL, 0)
 
 LROT_BEGIN(bitmaplib, NULL, 0)
