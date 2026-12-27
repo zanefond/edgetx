@@ -36,6 +36,13 @@
   #if defined(ST7701_S3_LCD)
     #include <string.h>
     #include "st7701_s3_protocol.h"
+    #include "hal/adc_driver.h"
+    #include "hal/usb_driver.h"
+    #include "hal/trainer_driver.h"
+    #include "input_mapping.h"
+    #if defined(LUA)
+      #include "lua/lua_states.h"
+    #endif
   #endif
 #endif
 
@@ -287,6 +294,8 @@ void lcdWriteAddress(uint8_t x, uint8_t y)
 volatile bool lcd_busy;
 
 #if defined(ST7701_S3_LCD) && !defined(BOOT)
+// Reserve tail room for UI_STATE (17B) + UI_MAIN (65B) + THEME (3B) + BACKLIGHT (3B) = 88B
+#define X9S3_TAIL_RESERVE 96
 static uint8_t x9s3Buf[X9S3_HDR_LEN + X9S3_MAX_PAYLOAD];
 static uint16_t x9s3PayloadLen = 0;
 
@@ -337,7 +346,7 @@ void st7701s3QueueFill(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t flags
     return;
   }
   const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_fill_t));
-  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
     return;
   }
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -371,7 +380,7 @@ void st7701s3QueueText(coord_t x, coord_t y, const char * utf8, uint8_t utf8Len,
       if (chunk == 0) break;
     }
     uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_text_t) + chunk);
-    if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
       break;
     }
     uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -397,7 +406,7 @@ void st7701s3QueueIcon(coord_t x, coord_t y, uint8_t iconId, uint8_t flags, uint
     return;
   }
   const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_icon_t));
-  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
     return;
   }
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -420,7 +429,7 @@ void st7701s3QueueIcon(coord_t x, coord_t y, uint8_t iconId, uint8_t flags, uint
 void st7701s3QueueHdBegin(uint8_t palId, uint8_t bg)
 {
   const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_hd_begin_t));
-  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
     return;
   }
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -434,7 +443,7 @@ void st7701s3QueueHdBegin(uint8_t palId, uint8_t bg)
 void st7701s3QueuePalette(const uint16_t pal[16])
 {
   const uint16_t recBytes = 2 + 32;
-  if (!pal || x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+  if (!pal || x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
     return;
   }
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -451,7 +460,7 @@ void st7701s3QueueHdPrim(uint8_t kind, uint8_t color, int16_t x, int16_t y, int1
                          uint8_t p1, uint8_t p2, uint8_t p3)
 {
   const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_hd_prim_t));
-  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
     return;
   }
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -483,7 +492,7 @@ void st7701s3QueueHdText(int16_t x, int16_t y, const char * utf8, uint8_t utf8Le
     if (utf8Len == 0) return;
   }
   const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_hd_text_t) + utf8Len);
-  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
     return;
   }
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
@@ -559,6 +568,277 @@ void st7701s3InvertLine(int8_t line)
       }
     }
     off += (uint16_t)(2 + rlen);
+  }
+}
+
+static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount)
+{
+  tabIndex = 0;
+  tabCount = 0;
+
+#if defined(LUA)
+  if (scriptInternalData[0].reference == SCRIPT_STANDALONE) {
+    return X9S3_SCR_LUA;
+  }
+  if (menuHandlers[menuLevel] == menuViewTelemetry &&
+      TELEMETRY_SCREEN_TYPE(selectedTelemView) == TELEMETRY_SCREEN_TYPE_SCRIPT) {
+    return X9S3_SCR_LUA;
+  }
+#endif
+
+  MenuHandlerFunc h = menuHandlers[menuLevel];
+  if (!h) {
+    return X9S3_SCR_UNKNOWN;
+  }
+  if (h == menuMainView) {
+    tabIndex = g_model.view;
+    tabCount = VIEW_COUNT;
+    return X9S3_SCR_MAIN;
+  }
+
+  // Graphics-heavy screens stay on the crisp 4bpp color path
+  if (h == menuModelCurvesAll || h == menuModelCurveOne ||
+      h == menuModelExpoOne || h == menuModelMixOne || h == menuModelFailsafe ||
+      h == menuMainViewChannelsMonitor || h == menuChannelsView || h == menuViewTelemetry ||
+      h == menuRadioCalibration || h == menuFirstCalib ||
+      h == menuRadioDiagKeys || h == menuRadioDiagAnalogs ||
+      h == menuStatisticsView || h == menuStatisticsDebug || h == menuStatisticsDebug2) {
+    return X9S3_SCR_GRAPH_FALLBACK;
+  }
+
+  // Check Model menu tab group
+  uint8_t enabledCount = 0;
+  int foundIdx = -1;
+  for (unsigned i = 0; i < DIM(menuTabModel); i++) {
+    if (!menuTabModel[i].isEnabled()) continue;
+    if (menuTabModel[i].menuFunc == h) {
+      foundIdx = (int)enabledCount;
+    }
+    enabledCount++;
+  }
+  if (foundIdx >= 0) {
+    tabIndex = (uint8_t)foundIdx;
+    tabCount = enabledCount;
+    return (h == menuModelSelect) ? X9S3_SCR_MODEL_SELECT : X9S3_SCR_MODEL_MENU;
+  }
+
+  // Check Radio (General) menu tab group
+  enabledCount = 0;
+  foundIdx = -1;
+  for (unsigned i = 0; i < DIM(menuTabGeneral); i++) {
+    if (!menuTabGeneral[i].isEnabled()) continue;
+    if (menuTabGeneral[i].menuFunc == h) {
+      foundIdx = (int)enabledCount;
+    }
+    enabledCount++;
+  }
+  if (foundIdx >= 0) {
+    tabIndex = (uint8_t)foundIdx;
+    tabCount = enabledCount;
+    return X9S3_SCR_RADIO_MENU;
+  }
+
+  if (h == menuModelSensor) {
+    return X9S3_SCR_MODEL_MENU;
+  }
+  if (h == menuTextView || h == menuAboutView) {
+    return X9S3_SCR_RADIO_MENU;
+  }
+
+  return X9S3_SCR_GRAPH_FALLBACK;
+}
+
+static void st7701s3QueueMainData()
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_ui_main_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+
+  x9s3_ui_main_t m;
+  memset(&m, 0, sizeof(m));
+
+  size_t mnLen = 0;
+  while (mnLen < LEN_MODEL_NAME && mnLen < sizeof(m.model_name) - 1 && g_model.header.name[mnLen] != '\0') {
+    mnLen++;
+  }
+  memcpy(m.model_name, g_model.header.name, mnLen);
+
+  uint8_t fm = mixerCurrentFlightMode;
+  m.fm_idx = fm;
+#if defined(FLIGHT_MODES)
+  size_t fnLen = 0;
+  while (fnLen < LEN_FLIGHT_MODE_NAME && fnLen < sizeof(m.fm_name) - 1 && g_model.flightModeData[fm].name[fnLen] != '\0') {
+    fnLen++;
+  }
+  memcpy(m.fm_name, g_model.flightModeData[fm].name, fnLen);
+#endif
+
+  m.vbat_100mv = g_vbat100mV;
+  m.vbat_bars  = GET_TXBATT_BARS(10);
+  m.rssi       = TELEMETRY_RSSI();
+  m.rssi_warn  = g_model.rfAlarms.warning;
+
+  uint8_t sf = 0;
+  if (TELEMETRY_STREAMING()) sf |= X9S3_MAIN_F_TELEM;
+  if (IS_TXBATT_WARNING())   sf |= X9S3_MAIN_F_BATT_WARN;
+  if (usbPlugged())          sf |= X9S3_MAIN_F_USB;
+  if (isFunctionActive(FUNCTION_LOGS)) sf |= X9S3_MAIN_F_LOGS;
+  if (SLAVE_MODE()) {
+    if (is_trainer_dsc_connected()) sf |= X9S3_MAIN_F_TRAINEE;
+  } else if (isTrainerConnected()) {
+    sf |= X9S3_MAIN_F_TRAINER;
+  }
+  if (UNEXPECTED_SHUTDOWN()) sf |= X9S3_MAIN_F_REBOOT;
+  if (rtcIsValid()) {
+    sf |= X9S3_MAIN_F_RTC_VALID;
+    struct gtm ct;
+    gettime(&ct);
+    m.rtc_hour = (uint8_t)ct.tm_hour;
+    m.rtc_min  = (uint8_t)ct.tm_min;
+    m.rtc_sec  = (uint8_t)ct.tm_sec;
+  }
+  m.status_flags = sf;
+
+#if defined(AUDIO)
+  if (requiredSpeakerVolume == 0 || g_eeGeneral.beepMode == e_mode_quiet)
+    m.speaker_lvl = 0;
+  else if (requiredSpeakerVolume <= 6)
+    m.speaker_lvl = 1;
+  else if (requiredSpeakerVolume <= 18)
+    m.speaker_lvl = 2;
+  else
+    m.speaker_lvl = 3;
+#endif
+
+  for (unsigned i = 0; i < 2; i++) {
+    const TimerData & td = g_model.timers[i];
+    const TimerState & ts = timersStates[i];
+    uint8_t tf = 0;
+    int32_t val = ts.val;
+    if (td.mode) {
+      tf |= X9S3_TMR_F_ENABLED;
+      if (ts.state == TMR_RUNNING || ts.state == TMR_NEGATIVE) tf |= X9S3_TMR_F_RUNNING;
+      if (ts.val < 0 || ts.state == TMR_NEGATIVE) tf |= X9S3_TMR_F_NEGATIVE;
+      if (td.persistent) tf |= X9S3_TMR_F_PERSISTENT;
+      if (td.start && td.showElapsed && td.start != ts.val) {
+        val = (int32_t)td.start - (int32_t)ts.val;
+      }
+    }
+    m.tmr_val[i]   = val;
+    m.tmr_flags[i] = tf;
+  }
+
+  int32_t thrRaw = calibratedAnalogs[inputMappingConvertMode(inputMappingGetThrottle())];
+  if (g_model.throttleReversed) thrRaw = -thrRaw;
+  int32_t thrPct = (thrRaw + RESX) * 100 / (2 * RESX);
+  if (thrPct < 0) thrPct = 0;
+  else if (thrPct > 100) thrPct = 100;
+  m.thr_pct = (uint8_t)thrPct;
+
+  for (unsigned i = 0; i < 4; i++) {
+    m.trims[i] = -128;
+  }
+  for (unsigned i = 0; i < MAX_STICKS && i < 4; i++) {
+    unsigned stickIdx = inputMappingConvertMode(i);
+    if (stickIdx < 4) {
+      trim_t raw = getRawTrimValue(fm, i);
+      if (raw.mode != TRIM_MODE_NONE && raw.mode != TRIM_MODE_3POS) {
+        int32_t tv = (getTrimValue(fm, i) * 100) / TRIM_MAX;
+        if (tv < -100) tv = -100;
+        else if (tv > 100) tv = 100;
+        m.trims[stickIdx] = (int8_t)tv;
+      }
+    }
+  }
+
+  for (unsigned i = 0; i < 4; i++) {
+    int32_t cp = (channelOutputs[i] * 100) / RESX;
+    if (cp < -100) cp = -100;
+    else if (cp > 100) cp = 100;
+    m.ch_pct[i] = (int8_t)cp;
+  }
+
+  m.rx_vbat_10mv = -1;
+  m.alt_10cm     = (int16_t)-32768;
+  if (TELEMETRY_STREAMING()) {
+    if (g_model.voltsSource) {
+      uint8_t item = g_model.voltsSource - 1;
+      if (item < MAX_TELEMETRY_SENSORS && telemetryItems[item].isAvailable()) {
+        int32_t div = g_model.telemetrySensors[item].getPrecDivisor();
+        if (div <= 0) div = 1;
+        int32_t v10 = (telemetryItems[item].value * 100) / div;
+        if (v10 < 0) v10 = 0;
+        if (v10 > 32767) v10 = 32767;
+        m.rx_vbat_10mv = (int16_t)v10;
+      }
+    }
+    if (g_model.altitudeSource && !IS_FAI_ENABLED()) {
+      uint8_t item = g_model.altitudeSource - 1;
+      if (item < MAX_TELEMETRY_SENSORS && telemetryItems[item].isAvailable()) {
+        int32_t div = g_model.telemetrySensors[item].getPrecDivisor();
+        if (div <= 0) div = 1;
+        int32_t a10 = (telemetryItems[item].value * 10) / div;
+        if (a10 < -32767) a10 = -32767;
+        if (a10 > 32767) a10 = 32767;
+        m.alt_10cm = (int16_t)a10;
+      }
+    }
+  }
+
+  m.sub_view   = g_model.view;
+  m.curr_model = g_eeGeneral.currModel;
+
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_UI_MAIN;
+  dst[1] = (uint8_t)sizeof(x9s3_ui_main_t);
+  memcpy(dst + 2, &m, sizeof(x9s3_ui_main_t));
+  x9s3PayloadLen += recBytes;
+}
+
+void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
+                         uint8_t popupOffset, uint8_t extraFlags)
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_ui_state_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+
+  uint8_t tabIdx = 0, tabCnt = 0;
+  uint8_t scrId = st7701s3ClassifyScreen(tabIdx, tabCnt);
+
+  uint8_t uif = extraFlags;
+  if (isModelMenuDisplayed()) uif |= X9S3_UIF_MODEL_MENU;
+  if (isRadioMenuDisplayed()) uif |= X9S3_UIF_RADIO_MENU;
+  if (s_copyMode != 0)        uif |= X9S3_UIF_COPY_MODE;
+  if (NO_HIGHLIGHT())         uif |= X9S3_UIF_NO_HIGHLIGHT;
+#if defined(GVARS)
+  if (gvarDisplayTimer > 0)   uif |= X9S3_UIF_GVAR_POPUP;
+#endif
+
+  x9s3_ui_state_t st;
+  st.screen_id    = scrId;
+  st.menu_level   = menuLevel;
+  st.tab_index    = tabIdx;
+  st.tab_count    = tabCnt;
+  st.v_pos        = (uint16_t)menuVerticalPosition;
+  st.v_offset     = (uint16_t)menuVerticalOffset;
+  st.h_pos        = (int8_t)menuHorizontalPosition;
+  st.edit_mode    = s_editMode;
+  st.popup_kind   = popupKind;
+  st.popup_sel    = popupSel;
+  st.popup_count  = popupCount;
+  st.popup_offset = popupOffset;
+  st.flags        = uif;
+
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_UI_STATE;
+  dst[1] = (uint8_t)sizeof(x9s3_ui_state_t);
+  memcpy(dst + 2, &st, sizeof(x9s3_ui_state_t));
+  x9s3PayloadLen += recBytes;
+
+  if (scrId == X9S3_SCR_MAIN) {
+    st7701s3QueueMainData();
   }
 }
 

@@ -27,6 +27,9 @@
 
 #include "edgetx.h"
 #include "lua/lua_states.h"
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+#include "st7701_s3_protocol.h"
+#endif
 
 #if defined(COLORLCD)
 #include "LvglWrapper.h"
@@ -505,6 +508,27 @@ void guiMain(event_t evt)
     evt = 0;
   }
 
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  uint8_t x9PopupKind = X9S3_POPUP_NONE;
+  uint8_t x9PopupSel = 0;
+  uint8_t x9PopupCnt = 0;
+  uint8_t x9PopupOfs = 0;
+  if (warningText) {
+    switch (warningType) {
+      case WARNING_TYPE_CONFIRM:  x9PopupKind = X9S3_POPUP_CONFIRM; break;
+      case WARNING_TYPE_INFO:     x9PopupKind = X9S3_POPUP_INFO; break;
+      case WARNING_TYPE_WAIT:     x9PopupKind = X9S3_POPUP_WAIT; break;
+      case WARNING_TYPE_INPUT:    x9PopupKind = X9S3_POPUP_INPUT; break;
+      default:                    x9PopupKind = X9S3_POPUP_ASTERISK; break;
+    }
+  } else if (popupMenuItemsCount > 0) {
+    x9PopupKind = X9S3_POPUP_MENU;
+    x9PopupSel  = popupMenuSelectedItem;
+    x9PopupCnt  = (popupMenuItemsCount > 255) ? 255 : (uint8_t)popupMenuItemsCount;
+    x9PopupOfs  = (popupMenuOffset > 255) ? 255 : (uint8_t)popupMenuOffset;
+  }
+#endif
+
   if (warningText) {
     // show warning on top of the normal menus
     DISPLAY_WARNING(evt);
@@ -519,7 +543,12 @@ void guiMain(event_t evt)
     }
   }
 
-  if (refreshNeeded) lcdRefresh();
+  if (refreshNeeded) {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3EmitUiState(x9PopupKind, x9PopupSel, x9PopupCnt, x9PopupOfs, 0);
+#endif
+    lcdRefresh();
+  }
 
   if (mainRequestFlags & (1u << REQUEST_SCREENSHOT)) {
     writeScreenshot();
@@ -576,6 +605,9 @@ void perMain()
 #else
     lcdClear();
     menuMainView(0);
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3EmitUiState(X9S3_POPUP_NONE, 0, 0, 0, X9S3_UIF_ABNORMAL_BOOT);
+#endif
     lcdRefresh();
 #endif
     return;
@@ -605,6 +637,9 @@ void perMain()
     // disable access to menus
     lcdClear();
     menuMainView(0);
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+    st7701s3EmitUiState(X9S3_POPUP_NONE, 0, 0, 0, X9S3_UIF_USB_MSC);
+#endif
     lcdRefresh();
 #endif
     return;

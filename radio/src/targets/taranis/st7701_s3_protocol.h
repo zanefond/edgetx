@@ -54,7 +54,51 @@ enum x9s3_rec_type {
     X9S3_REC_PALETTE       = 0x0A, // uint16_t rgb565[16] (32B) ：本帧自定义 16 色 RGB565 调色板
     X9S3_REC_HD_PRIM       = 0x0B, // x9s3_hd_prim_t ：904x276 高清彩色矢量图元
     X9S3_REC_HD_TEXT       = 0x0C, // x9s3_hd_text_t + UTF-8 ：904x276 高清彩色文字（支持对齐）
+    X9S3_REC_UI_STATE      = 0x0D, // x9s3_ui_state_t ：当前界面语义状态（页面/层级/标签/焦点/编辑/弹窗）
+    X9S3_REC_UI_MAIN       = 0x0E, // x9s3_ui_main_t  ：主界面结构化遥测/计时/微调/通道数据
 };
+
+enum x9s3_screen_id {
+    X9S3_SCR_UNKNOWN        = 0,
+    X9S3_SCR_MAIN           = 1,
+    X9S3_SCR_MODEL_SELECT   = 2,
+    X9S3_SCR_MODEL_MENU     = 3,
+    X9S3_SCR_RADIO_MENU     = 4,
+    X9S3_SCR_GRAPH_FALLBACK = 5,
+    X9S3_SCR_LUA            = 6,
+};
+
+enum x9s3_popup_kind {
+    X9S3_POPUP_NONE         = 0,
+    X9S3_POPUP_MENU         = 1,
+    X9S3_POPUP_CONFIRM      = 2,
+    X9S3_POPUP_INFO         = 3,
+    X9S3_POPUP_WAIT         = 4,
+    X9S3_POPUP_ASTERISK     = 5,
+    X9S3_POPUP_INPUT        = 6,
+};
+
+#define X9S3_UIF_MODEL_MENU    0x01
+#define X9S3_UIF_RADIO_MENU    0x02
+#define X9S3_UIF_COPY_MODE     0x04
+#define X9S3_UIF_NO_HIGHLIGHT  0x08
+#define X9S3_UIF_GVAR_POPUP    0x10
+#define X9S3_UIF_USB_MSC       0x20
+#define X9S3_UIF_ABNORMAL_BOOT 0x40
+
+#define X9S3_MAIN_F_TELEM      0x01
+#define X9S3_MAIN_F_BATT_WARN  0x02
+#define X9S3_MAIN_F_USB        0x04
+#define X9S3_MAIN_F_LOGS       0x08
+#define X9S3_MAIN_F_TRAINEE    0x10
+#define X9S3_MAIN_F_TRAINER    0x20
+#define X9S3_MAIN_F_REBOOT     0x40
+#define X9S3_MAIN_F_RTC_VALID  0x80
+
+#define X9S3_TMR_F_ENABLED     0x01
+#define X9S3_TMR_F_RUNNING     0x02
+#define X9S3_TMR_F_NEGATIVE    0x04
+#define X9S3_TMR_F_PERSISTENT  0x08
 
 #define X9S3_HD_OX            28
 #define X9S3_HD_OY            22
@@ -206,6 +250,46 @@ typedef struct __attribute__((packed)) {
     uint8_t color;   // 0..15
     // uint8_t utf8[rlen - 6];
 } x9s3_hd_text_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t  screen_id;
+    uint8_t  menu_level;
+    uint8_t  tab_index;
+    uint8_t  tab_count;
+    uint16_t v_pos;
+    uint16_t v_offset;
+    int8_t   h_pos;
+    int8_t   edit_mode;
+    uint8_t  popup_kind;
+    uint8_t  popup_sel;
+    uint8_t  popup_count;
+    uint8_t  popup_offset;
+    uint8_t  flags;
+} x9s3_ui_state_t;
+
+typedef struct __attribute__((packed)) {
+    char     model_name[16];
+    uint8_t  fm_idx;
+    char     fm_name[12];
+    uint8_t  vbat_100mv;
+    uint8_t  vbat_bars;
+    uint8_t  rssi;
+    uint8_t  rssi_warn;
+    uint8_t  status_flags;
+    uint8_t  speaker_lvl;
+    uint8_t  rtc_hour;
+    uint8_t  rtc_min;
+    uint8_t  rtc_sec;
+    int32_t  tmr_val[2];
+    uint8_t  tmr_flags[2];
+    uint8_t  thr_pct;
+    int8_t   trims[4];
+    int8_t   ch_pct[4];
+    int16_t  rx_vbat_10mv;
+    int16_t  alt_10cm;
+    uint8_t  sub_view;
+    uint8_t  curr_model;
+} x9s3_ui_main_t;
 
 // X9FT (STHeiti Medium 28px) ASCII 0x20..0x7E 物理像素步进表（与 ESP32-S3 font.bin 严格一致）
 static inline uint8_t x9s3AsciiAdv28(uint8_t c)

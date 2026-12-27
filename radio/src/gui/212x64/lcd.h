@@ -53,6 +53,8 @@ void st7701s3QueueHdPrim(uint8_t kind, uint8_t color, int16_t x, int16_t y, int1
 void st7701s3QueueHdText(int16_t x, int16_t y, const char * utf8, uint8_t utf8Len, uint8_t flags, uint8_t color);
 void st7701s3InvertLine(int8_t line);
 void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h);
+void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
+                         uint8_t popupOffset, uint8_t extraFlags);
 uint8_t st7701s3GetThemeId();
 #endif
 
