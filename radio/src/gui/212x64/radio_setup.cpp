@@ -568,11 +568,11 @@ void menuRadioSetup(event_t event)
       case ITEM_RADIO_SETUP_CONTRAST:
 #if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
       {
-        static const char * const kThemeNames[7] = {
+        static const char * const kThemeNames[3] = {
 #if defined(TRANSLATIONS_CN)
-          "经典白", "暗夜白", "原厂蓝", "琥珀金", "翡翠绿", "极客青", "晴空蓝"
+          "经典蓝白", "暗夜深蓝", "暗黑活力橙"
 #else
-          "Classic", "Dark", "Blue", "Amber", "Green", "Cyber", "Ocean"
+          "Default", "DarkBlue", "Dark"
 #endif
         };
 #if defined(TRANSLATIONS_CN)
@@ -581,9 +581,10 @@ void menuRadioSetup(event_t event)
         lcdDrawTextIndented(y, "Theme");
 #endif
         uint8_t tid = st7701s3GetThemeId();
+        if (tid >= DIM(kThemeNames)) tid = 0;
         lcdDrawText(RADIO_SETUP_2ND_COLUMN, y, kThemeNames[tid], attr);
         if (attr) {
-          uint8_t next = (uint8_t)checkIncDec(event, tid, 0, 6, EE_GENERAL);
+          uint8_t next = (uint8_t)checkIncDec(event, tid, 0, DIM(kThemeNames) - 1, EE_GENERAL);
           if (next != tid) {
             g_eeGeneral.contrast = LCD_CONTRAST_MIN + next;
             storageDirty(EE_GENERAL);

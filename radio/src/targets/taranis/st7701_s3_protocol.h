@@ -60,6 +60,8 @@ enum x9s3_rec_type {
     X9S3_REC_IMG_BEGIN     = 0x10, // x9s3_img_begin_t ：开始同步一张新的模型彩图（仅首次/修改时发一次）
     X9S3_REC_IMG_CHUNK     = 0x11, // x9s3_img_chunk_t + 数据片（每片 ≤240 B）
     X9S3_REC_IMG_END       = 0x12, // x9s3_img_end_t   ：彩图传输结束并校验写入 ESP32 片内 Flash
+    X9S3_REC_UI_CURVE      = 0x13, // x9s3_ui_curve_t  ：曲线页/曲线编辑页实时曲线采样与控制点
+    X9S3_REC_UI_MAIN_EXT   = 0x14, // x9s3_ui_main_ext_t：主界面子视图（摇杆/开关/旋钮/逻辑开关）
 };
 
 #define X9S3_IMG_W             120
@@ -75,6 +77,8 @@ enum x9s3_screen_id {
     X9S3_SCR_RADIO_MENU     = 4,
     X9S3_SCR_GRAPH_FALLBACK = 5,
     X9S3_SCR_LUA            = 6,
+    X9S3_SCR_CURVES         = 7,
+    X9S3_SCR_CURVE_EDIT     = 8,
 };
 
 enum x9s3_popup_kind {
@@ -177,7 +181,7 @@ enum x9s3_icon_id {
     X9S3_ICON_LUA          = 54,  // Lua 脚本 (CHAR_LUA 0x94)
 };
 
-#define X9S3_THEME_COUNT      7
+#define X9S3_THEME_COUNT      3
 
 // 文本/填充坐标：flags 含 X9S3_F_SRC_COORDS 时为 212x64 源坐标（自动 ×4 + origin），
 // 否则为 960x320 横屏逻辑坐标。
@@ -274,7 +278,30 @@ typedef struct __attribute__((packed)) {
     uint8_t  popup_count;
     uint8_t  popup_offset;
     uint8_t  flags;
-} x9s3_ui_state_t;
+    uint16_t tab_mask;      // bit k = 1 表示官方第 k 个菜单图标已启用（精准 1:1 映射）
+    uint8_t  active_fm;     // 当前生效飞行模式 (0..8)
+} x9s3_ui_state_t;          // 18 bytes
+
+typedef struct __attribute__((packed)) {
+    uint8_t  curve_idx;     // 0-based (CV1 = 0)
+    uint8_t  type;          // 0=Standard, 1=Custom
+    uint8_t  points;        // 实际点数 (2..17)
+    uint8_t  smooth;        // 0 or 1
+    int8_t   active_pt;     // -1=列表页; 0..points-1=编辑页当前高亮控制点
+    int8_t   edit_axis;     // 0=无, 1=编辑X, 2=编辑Y
+    char     name[6];       // 曲线名称 (NUL 结尾)
+    int8_t   pt_x[17];      // 控制点 X (-100..+100)
+    int8_t   pt_y[17];      // 控制点 Y (-100..+100)
+    int8_t   sample_y[33];  // x=-100..+100 等距 33 点采样输出 (-100..+100)
+} x9s3_ui_curve_t;          // 79 bytes
+
+typedef struct __attribute__((packed)) {
+    int8_t   sticks[4];     // [LH, LV, RV, RH] (-100..+100)
+    int8_t   pots[4];       // [S1, S2, LS, RS] (-100..+100; -128=无)
+    int8_t   switches[8];   // [SA..SH]: -1=UP, 0=MID, +1=DOWN, -128=无
+    uint8_t  ls_defined[8]; // L01..L64 已定义位图
+    uint8_t  ls_active[8];  // L01..L64 当前激活位图
+} x9s3_ui_main_ext_t;       // 32 bytes
 
 typedef struct __attribute__((packed)) {
     char     model_name[16];

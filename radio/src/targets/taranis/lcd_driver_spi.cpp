@@ -38,9 +38,12 @@
     #include "sdcard.h"
     #include "st7701_s3_protocol.h"
     #include "hal/adc_driver.h"
+    #include "hal/switch_driver.h"
     #include "hal/usb_driver.h"
     #include "hal/trainer_driver.h"
     #include "input_mapping.h"
+    #include "switches.h"
+    #include "curves.h"
     #if defined(LUA)
       #include "lua/lua_states.h"
     #endif
@@ -296,7 +299,7 @@ volatile bool lcd_busy;
 
 #if defined(ST7701_S3_LCD) && !defined(BOOT)
 // Reserve tail room for UI_STATE (17B) + UI_MAIN (65B) + MODEL_META (42B) + THEME (3B) + BACKLIGHT (3B) = 130B
-#define X9S3_TAIL_RESERVE 144
+#define X9S3_TAIL_RESERVE 192
 static uint8_t x9s3Buf[X9S3_HDR_LEN + X9S3_MAX_PAYLOAD];
 static uint16_t x9s3PayloadLen = 0;
 
@@ -869,7 +872,10 @@ uint8_t st7701s3GetThemeId()
   if (c >= LCD_CONTRAST_MIN && c < LCD_CONTRAST_MIN + X9S3_THEME_COUNT) {
     return (uint8_t)(c - LCD_CONTRAST_MIN);
   }
-  return 5; // 旧默认 contrast=25 等存档默认使用 极客青 (5)
+  // 兼容旧版 7 槽位 contrast 存档自动迁移到 3 套纯彩屏主题 (0=Default, 1=DarkBlue, 2=Dark)
+  if (c == LCD_CONTRAST_MIN + 6) return 1;
+  if (c == LCD_CONTRAST_MIN + 3) return 2;
+  return 0;
 }
 
 void st7701s3ResetFrame()
@@ -1111,10 +1117,52 @@ void st7701s3InvertLine(int8_t line)
   }
 }
 
-static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount)
+static int st7701s3ModelTabBit(MenuHandlerFunc f)
+{
+  if (f == menuModelSelect) return 0;
+  if (f == menuModelSetup) return 1;
+#if defined(HELI)
+  if (f == menuModelHeli) return 2;
+#endif
+#if defined(FLIGHT_MODES)
+  if (f == menuModelFlightModesAll) return 3;
+#endif
+  if (f == menuModelExposAll) return 4;
+  if (f == menuModelMixAll) return 5;
+  if (f == menuModelLimits) return 6;
+  if (f == menuModelCurvesAll) return 7;
+#if defined(GVARS) && defined(FLIGHT_MODES) && (LCD_W >= 212)
+  if (f == menuModelGVars) return 8;
+#endif
+  if (f == menuModelLogicalSwitches) return 9;
+  if (f == menuModelSpecialFunctions) return 10;
+#if defined(LUA_MODEL_SCRIPTS)
+  if (f == menuModelCustomScripts) return 11;
+#endif
+  if (f == menuModelTelemetry) return 12;
+  if (f == menuModelDisplay) return 13;
+  return -1;
+}
+
+static int st7701s3RadioTabBit(MenuHandlerFunc f)
+{
+#if defined(RADIO_TOOLS)
+  if (f == menuRadioTools) return 0;
+#endif
+  if (f == menuRadioSdManager) return 1;
+  if (f == menuRadioSetup) return 2;
+  if (f == menuRadioSpecialFunctions) return 3;
+  if (f == menuRadioTrainer) return 4;
+  if (f == menuRadioHardware) return 5;
+  if (f == menuRadioVersion) return 6;
+  return -1;
+}
+
+static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount, uint16_t & tabMask)
 {
   tabIndex = 0;
   tabCount = 0;
+  tabMask  = 0;
 
 #if defined(LUA)
   if (scriptInternalData[0].reference == SCRIPT_STANDALONE) {
@@ -1136,9 +1184,12 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount)
     return X9S3_SCR_MAIN;
   }
 
+  if (h == menuModelCurveOne) {
+    return X9S3_SCR_CURVE_EDIT;
+  }
+
   // Graphics-heavy screens stay on the crisp 4bpp color path
-  if (h == menuModelCurvesAll || h == menuModelCurveOne ||
-      h == menuModelExpoOne || h == menuModelMixOne || h == menuModelFailsafe ||
+  if (h == menuModelExpoOne || h == menuModelMixOne || h == menuModelFailsafe ||
       h == menuMainViewChannelsMonitor || h == menuChannelsView || h == menuViewTelemetry ||
       h == menuRadioCalibration || h == menuFirstCalib ||
       h == menuRadioDiagKeys || h == menuRadioDiagAnalogs ||
@@ -1149,8 +1200,11 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount)
   // Check Model menu tab group
   uint8_t enabledCount = 0;
   int foundIdx = -1;
+  uint16_t mask = 0;
   for (unsigned i = 0; i < DIM(menuTabModel); i++) {
     if (!menuTabModel[i].isEnabled()) continue;
+    int bit = st7701s3ModelTabBit(menuTabModel[i].menuFunc);
+    if (bit >= 0) mask |= (uint16_t)(1u << bit);
     if (menuTabModel[i].menuFunc == h) {
       foundIdx = (int)enabledCount;
     }
@@ -1159,14 +1213,19 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount)
   if (foundIdx >= 0) {
     tabIndex = (uint8_t)foundIdx;
     tabCount = enabledCount;
+    tabMask  = mask;
+    if (h == menuModelCurvesAll) return X9S3_SCR_CURVES;
     return (h == menuModelSelect) ? X9S3_SCR_MODEL_SELECT : X9S3_SCR_MODEL_MENU;
   }
 
   // Check Radio (General) menu tab group
   enabledCount = 0;
   foundIdx = -1;
+  mask = 0;
   for (unsigned i = 0; i < DIM(menuTabGeneral); i++) {
     if (!menuTabGeneral[i].isEnabled()) continue;
+    int bit = st7701s3RadioTabBit(menuTabGeneral[i].menuFunc);
+    if (bit >= 0) mask |= (uint16_t)(1u << bit);
     if (menuTabGeneral[i].menuFunc == h) {
       foundIdx = (int)enabledCount;
     }
@@ -1175,6 +1234,7 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount)
   if (foundIdx >= 0) {
     tabIndex = (uint8_t)foundIdx;
     tabCount = enabledCount;
+    tabMask  = mask;
     return X9S3_SCR_RADIO_MENU;
   }
 
@@ -1336,6 +1396,141 @@ static void st7701s3QueueMainData()
   x9s3PayloadLen += recBytes;
 }
 
+static int8_t st7701s3ClampPct(int32_t v)
+{
+  if (v < -100) return -100;
+  if (v > 100) return 100;
+  return (int8_t)v;
+}
+
+static void st7701s3QueueMainExtData()
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_ui_main_ext_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) return;
+
+  x9s3_ui_main_ext_t ext;
+  memset(&ext, 0, sizeof(ext));
+
+  int16_t lv = calibratedAnalogs[ADC_MAIN_LV];
+  if (g_model.throttleReversed &&
+      inputMappingConvertMode(ADC_MAIN_LV) == inputMappingGetThrottle()) {
+    lv = -lv;
+  }
+  int16_t rv = calibratedAnalogs[ADC_MAIN_RV];
+  if (g_model.throttleReversed &&
+      inputMappingConvertMode(ADC_MAIN_RV) == inputMappingGetThrottle()) {
+    rv = -rv;
+  }
+  ext.sticks[0] = st7701s3ClampPct((int32_t)calibratedAnalogs[ADC_MAIN_LH] * 100 / RESX);
+  ext.sticks[1] = st7701s3ClampPct((int32_t)lv * 100 / RESX);
+  ext.sticks[2] = st7701s3ClampPct((int32_t)rv * 100 / RESX);
+  ext.sticks[3] = st7701s3ClampPct((int32_t)calibratedAnalogs[ADC_MAIN_RH] * 100 / RESX);
+
+  for (unsigned i = 0; i < 4; i++) ext.pots[i] = -128;
+  uint8_t maxPots = adcGetMaxInputs(ADC_INPUT_FLEX);
+  uint8_t potOff = adcGetInputOffset(ADC_INPUT_FLEX);
+  uint8_t slot = 0;
+  for (uint8_t i = 0; i < maxPots && slot < 4; i++) {
+    if (i == 2 && !IS_SLIDER(i)) continue;
+    ext.pots[slot++] = st7701s3ClampPct((int32_t)calibratedAnalogs[potOff + i] * 100 / RESX);
+  }
+
+  for (unsigned i = 0; i < 8; i++) ext.switches[i] = -128;
+  uint8_t maxSw = switchGetMaxSwitches();
+  for (uint8_t i = 0; i < maxSw && i < 8; i++) {
+    if (SWITCH_EXISTS(i) && !switchIsFlex(i)) {
+      getvalue_t val = getValue(MIXSRC_FIRST_SWITCH + i);
+      ext.switches[i] = (val < 0) ? -1 : (val == 0 ? 0 : 1);
+    }
+  }
+
+  for (int i = 0; i < MAX_LOGICAL_SWITCHES && i < 64; i++) {
+    LogicalSwitchData * cs = lswAddress(i);
+    if (cs->func != LS_FUNC_NONE) {
+      ext.ls_defined[i >> 3] |= (uint8_t)(1u << (i & 7));
+      if (getSwitch(SWSRC_FIRST_LOGICAL_SWITCH + i)) {
+        ext.ls_active[i >> 3] |= (uint8_t)(1u << (i & 7));
+      }
+    }
+  }
+
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_UI_MAIN_EXT;
+  dst[1] = (uint8_t)sizeof(x9s3_ui_main_ext_t);
+  memcpy(dst + 2, &ext, sizeof(x9s3_ui_main_ext_t));
+  x9s3PayloadLen += recBytes;
+}
+
+static void st7701s3QueueCurveData(bool isEdit)
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_ui_curve_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) return;
+
+  int cidx = isEdit ? (int)s_currIdxSubMenu : ((int)menuVerticalPosition - HEADER_LINE);
+  if (cidx < 0) cidx = 0;
+  if (cidx >= MAX_CURVES) cidx = MAX_CURVES - 1;
+
+  const CurveHeader & crv = g_model.curves[cidx];
+  const int8_t * pts = curveAddress(cidx);
+  int npts = 5 + crv.points;
+  if (npts < 2) npts = 2;
+  if (npts > 17) npts = 17;
+
+  x9s3_ui_curve_t cd;
+  memset(&cd, 0, sizeof(cd));
+  cd.curve_idx = (uint8_t)cidx;
+  cd.type      = crv.type;
+  cd.points    = (uint8_t)npts;
+  cd.smooth    = crv.smooth ? 1 : 0;
+  cd.active_pt = -1;
+  cd.edit_axis = 0;
+
+  size_t nl = 0;
+  while (nl < sizeof(crv.name) && nl < sizeof(cd.name) - 1 && crv.name[nl] != '\0') {
+    cd.name[nl] = crv.name[nl];
+    nl++;
+  }
+
+  for (int i = 0; i < npts; i++) {
+    int8_t x = getCurveX(npts, i);
+    if (crv.type == CURVE_TYPE_CUSTOM && i > 0 && i < npts - 1) {
+      x = pts[npts + i - 1];
+    }
+    cd.pt_x[i] = x;
+    cd.pt_y[i] = pts[i];
+
+    if (isEdit) {
+      uint8_t selMode = 0;
+      if (crv.type == CURVE_TYPE_CUSTOM) {
+        if (menuVerticalPosition == 4 + 2 * i ||
+            (i == npts - 1 && menuVerticalPosition == 4 + npts + npts - 2 - 1)) {
+          selMode = 2;
+        } else if (i > 0 && menuVerticalPosition == 3 + 2 * i) {
+          selMode = 1;
+        }
+      } else if (menuVerticalPosition == 4 + i) {
+        selMode = 2;
+      }
+      if (selMode > 0) {
+        cd.active_pt = (int8_t)i;
+        cd.edit_axis = (int8_t)selMode;
+      }
+    }
+  }
+
+  for (int s = 0; s < 33; s++) {
+    int xv = -RESX + s * (2 * RESX / 32);
+    int yv = applyCustomCurve(xv, (uint8_t)cidx);
+    cd.sample_y[s] = st7701s3ClampPct((int32_t)yv * 100 / RESX);
+  }
+
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_UI_CURVE;
+  dst[1] = (uint8_t)sizeof(x9s3_ui_curve_t);
+  memcpy(dst + 2, &cd, sizeof(x9s3_ui_curve_t));
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
                          uint8_t popupOffset, uint8_t extraFlags)
 {
@@ -1345,7 +1540,8 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
   }
 
   uint8_t tabIdx = 0, tabCnt = 0;
-  uint8_t scrId = st7701s3ClassifyScreen(tabIdx, tabCnt);
+  uint16_t tabMask = 0;
+  uint8_t scrId = st7701s3ClassifyScreen(tabIdx, tabCnt, tabMask);
 
   uint8_t uif = extraFlags;
   if (isModelMenuDisplayed()) uif |= X9S3_UIF_MODEL_MENU;
@@ -1370,6 +1566,8 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
   st.popup_count  = popupCount;
   st.popup_offset = popupOffset;
   st.flags        = uif;
+  st.tab_mask     = tabMask;
+  st.active_fm    = mixerCurrentFlightMode;
 
   uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
   dst[0] = X9S3_REC_UI_STATE;
@@ -1380,6 +1578,11 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
   if (scrId == X9S3_SCR_MAIN) {
     st7701s3QueueMainData();
     st7701s3QueueModelMeta();
+    if (g_model.view != VIEW_TIMERS) {
+      st7701s3QueueMainExtData();
+    }
+  } else if (scrId == X9S3_SCR_CURVES || scrId == X9S3_SCR_CURVE_EDIT) {
+    st7701s3QueueCurveData(scrId == X9S3_SCR_CURVE_EDIT);
   }
   st7701s3PumpImgSync();
 }
