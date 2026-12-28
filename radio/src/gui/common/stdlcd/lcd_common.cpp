@@ -558,6 +558,13 @@ void putsChnLetter(coord_t x, coord_t y, uint8_t idx, LcdFlags att)
 
 void drawModelName(coord_t x, coord_t y, char *name, uint8_t id, LcdFlags att)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  const char * cn = st7701s3GetCnModelName(id, name);
+  if (cn && cn[0] != '\0') {
+    lcdDrawText(x, y, cn, att);
+    return;
+  }
+#endif
   uint8_t len = sizeof(g_model.header.name);
   while (len>0 && !name[len-1]) --len;
   if (len==0) {

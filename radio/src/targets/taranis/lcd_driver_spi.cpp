@@ -35,6 +35,7 @@
   #include "edgetx.h"
   #if defined(ST7701_S3_LCD)
     #include <string.h>
+    #include "sdcard.h"
     #include "st7701_s3_protocol.h"
     #include "hal/adc_driver.h"
     #include "hal/usb_driver.h"
@@ -294,10 +295,549 @@ void lcdWriteAddress(uint8_t x, uint8_t y)
 volatile bool lcd_busy;
 
 #if defined(ST7701_S3_LCD) && !defined(BOOT)
-// Reserve tail room for UI_STATE (17B) + UI_MAIN (65B) + THEME (3B) + BACKLIGHT (3B) = 88B
-#define X9S3_TAIL_RESERVE 96
+// Reserve tail room for UI_STATE (17B) + UI_MAIN (65B) + MODEL_META (42B) + THEME (3B) + BACKLIGHT (3B) = 130B
+#define X9S3_TAIL_RESERVE 144
 static uint8_t x9s3Buf[X9S3_HDR_LEN + X9S3_MAX_PAYLOAD];
 static uint16_t x9s3PayloadLen = 0;
+
+// ---- IEEE 802.3 CRC32（与 ESP32-S3 esp_rom_crc32_le 完全逐位一致）----
+static uint32_t st7701s3Crc32Step(uint32_t crc, const uint8_t * data, size_t len)
+{
+  crc = ~crc;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; b++) {
+      crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+    }
+  }
+  return ~crc;
+}
+
+static uint16_t st7701s3RdLe16(const uint8_t * p)
+{
+  return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static uint32_t st7701s3RdLe32(const uint8_t * p)
+{
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void st7701s3NormBmpName(const char * src, char out[12])
+{
+  memset(out, 0, 12);
+  if (!src) return;
+  size_t j = 0;
+  for (size_t i = 0; i < LEN_BITMAP_NAME && src[i] != '\0' && j < 11; i++) {
+    char c = src[i];
+    if (c == '.') break;
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    out[j++] = c;
+  }
+  while (j > 0 && out[j - 1] == ' ') out[--j] = '\0';
+}
+
+// ---- UTF-8 长中文模型名表（可选 SD 卡 /MODELS/cn_names.txt，不改动原版 YAML/EEPROM 结构）----
+// 文件格式（UTF-8）：每行 `模型序号(1..60)=中文名` 或 `原英文名=中文名`，最长 23 字节（约 7~8 个汉字）
+#define X9S3_CN_ALIAS_MAX 24
+struct X9S3CnAlias {
+  char key[13];
+  char val[24];
+};
+static bool        s_cnNamesLoaded = false;
+static char        s_cnBySlot[MAX_MODELS][24];
+static X9S3CnAlias s_cnAliases[X9S3_CN_ALIAS_MAX];
+static uint8_t     s_cnAliasCount = 0;
+
+static void st7701s3LoadCnNamesOnce()
+{
+  if (s_cnNamesLoaded || !sdMounted()) return;
+  s_cnNamesLoaded = true;
+  memset(s_cnBySlot, 0, sizeof(s_cnBySlot));
+  memset(s_cnAliases, 0, sizeof(s_cnAliases));
+  s_cnAliasCount = 0;
+
+  FIL f;
+  if (f_open(&f, MODELS_PATH "/cn_names.txt", FA_OPEN_EXISTING | FA_READ) != FR_OK) {
+    return;
+  }
+
+  char line[64];
+  size_t lpos = 0;
+  bool firstLine = true;
+  uint8_t rbuf[128];
+  UINT br = 0;
+  while (f_read(&f, rbuf, sizeof(rbuf), &br) == FR_OK && br > 0) {
+    for (UINT i = 0; i < br; i++) {
+      char ch = (char)rbuf[i];
+      if (ch == '\r' || ch == '\n') {
+        line[lpos] = '\0';
+        char * p = line;
+        if (firstLine && lpos >= 3 &&
+            (uint8_t)p[0] == 0xEF && (uint8_t)p[1] == 0xBB && (uint8_t)p[2] == 0xBF) {
+          p += 3;
+        }
+        firstLine = false;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '\0' && *p != '#') {
+          char * eq = strchr(p, '=');
+          if (eq && eq > p) {
+            *eq = '\0';
+            char * key = p;
+            char * ke = eq - 1;
+            while (ke > key && (*ke == ' ' || *ke == '\t')) *ke-- = '\0';
+            char * val = eq + 1;
+            while (*val == ' ' || *val == '\t') val++;
+            size_t vlen = strlen(val);
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) val[--vlen] = '\0';
+            if (vlen > 0) {
+              // 纯数字视为 1-based 模型槽号
+              bool allDigit = true;
+              unsigned slotNum = 0;
+              for (char * k = key; *k; k++) {
+                if (*k < '0' || *k > '9') { allDigit = false; break; }
+                slotNum = slotNum * 10u + (unsigned)(*k - '0');
+              }
+              if (allDigit && slotNum >= 1 && slotNum <= MAX_MODELS) {
+                strncpy(s_cnBySlot[slotNum - 1], val, 23);
+                s_cnBySlot[slotNum - 1][23] = '\0';
+              } else if (s_cnAliasCount < X9S3_CN_ALIAS_MAX) {
+                strncpy(s_cnAliases[s_cnAliasCount].key, key, 12);
+                s_cnAliases[s_cnAliasCount].key[12] = '\0';
+                strncpy(s_cnAliases[s_cnAliasCount].val, val, 23);
+                s_cnAliases[s_cnAliasCount].val[23] = '\0';
+                s_cnAliasCount++;
+              }
+            }
+          }
+        }
+        lpos = 0;
+      } else if (lpos + 1 < sizeof(line)) {
+        line[lpos++] = ch;
+      }
+    }
+  }
+  // 处理文件末尾无换行符的最后一行
+  if (lpos > 0) {
+    line[lpos] = '\0';
+    char * p = line;
+    if (firstLine && lpos >= 3 &&
+        (uint8_t)p[0] == 0xEF && (uint8_t)p[1] == 0xBB && (uint8_t)p[2] == 0xBF) {
+      p += 3;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '\0' && *p != '#') {
+      char * eq = strchr(p, '=');
+      if (eq && eq > p) {
+        *eq = '\0';
+        char * key = p;
+        char * ke = eq - 1;
+        while (ke > key && (*ke == ' ' || *ke == '\t')) *ke-- = '\0';
+        char * val = eq + 1;
+        while (*val == ' ' || *val == '\t') val++;
+        size_t vlen = strlen(val);
+        while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) val[--vlen] = '\0';
+        if (vlen > 0) {
+          bool allDigit = true;
+          unsigned slotNum = 0;
+          for (char * k = key; *k; k++) {
+            if (*k < '0' || *k > '9') { allDigit = false; break; }
+            slotNum = slotNum * 10u + (unsigned)(*k - '0');
+          }
+          if (allDigit && slotNum >= 1 && slotNum <= MAX_MODELS) {
+            strncpy(s_cnBySlot[slotNum - 1], val, 23);
+            s_cnBySlot[slotNum - 1][23] = '\0';
+          } else if (s_cnAliasCount < X9S3_CN_ALIAS_MAX) {
+            strncpy(s_cnAliases[s_cnAliasCount].key, key, 12);
+            s_cnAliases[s_cnAliasCount].key[12] = '\0';
+            strncpy(s_cnAliases[s_cnAliasCount].val, val, 23);
+            s_cnAliases[s_cnAliasCount].val[23] = '\0';
+            s_cnAliasCount++;
+          }
+        }
+      }
+    }
+  }
+  f_close(&f);
+}
+
+const char * st7701s3GetCnModelName(uint8_t modelId, const char * asciiName)
+{
+  st7701s3LoadCnNamesOnce();
+  if (modelId < MAX_MODELS && s_cnBySlot[modelId][0] != '\0') {
+    return s_cnBySlot[modelId];
+  }
+  if (asciiName && asciiName[0] != '\0' && s_cnAliasCount > 0) {
+    char tmp[LEN_MODEL_NAME + 1];
+    size_t n = 0;
+    while (n < LEN_MODEL_NAME && asciiName[n] != '\0') { tmp[n] = asciiName[n]; n++; }
+    while (n > 0 && tmp[n - 1] == ' ') n--;
+    tmp[n] = '\0';
+    for (uint8_t i = 0; i < s_cnAliasCount; i++) {
+      if (strcmp(s_cnAliases[i].key, tmp) == 0) {
+        return s_cnAliases[i].val;
+      }
+    }
+  }
+  return nullptr;
+}
+
+// ---- SD 卡模型彩图增量同步状态机（配合 ESP32 512KB Flash 持久化缓存：首传一次，以后开机 0 传输）----
+#define X9S3_CACHE_MANIFEST_PATH  BITMAPS_PATH "/.s3cache"
+#define X9S3_CACHE_MAGIC          0x53334331u // "S3C1"
+#define X9S3_CACHE_MAX_ENTRIES    64
+#define X9S3_BMP_ROW_BUF_MAX      3072        // 支持最大 1024px 宽 24-bit 真彩 BMP
+
+struct __attribute__((packed)) X9S3CacheEntry {
+  char     name[12];
+  uint32_t crc32;
+};
+
+struct __attribute__((packed)) X9S3CacheFile {
+  uint32_t       magic;
+  uint32_t       count;
+  X9S3CacheEntry entries[X9S3_CACHE_MAX_ENTRIES];
+};
+
+static bool          s_cacheLoaded = false;
+static X9S3CacheFile s_cacheFile;
+
+static char     s_curBmpName[12];
+static uint32_t s_curBmpCrc = 0;
+
+static bool     s_imgSyncActive = false;
+static char     s_imgSyncPath[32];
+static uint32_t s_imgSyncFileCrc = 0;
+static uint32_t s_imgSyncDataOff = 0;
+static uint32_t s_imgSyncRowStride = 0;
+static uint16_t s_imgSyncSrcW = 0;
+static uint16_t s_imgSyncSrcH = 0;
+static uint16_t s_imgSyncBpp = 0;
+static uint32_t s_imgSyncComp = 0;
+static bool     s_imgSyncTopDown = false;
+static uint16_t s_imgSyncPal[256];
+static uint8_t  s_imgSyncRow = 0;       // 0..72
+static uint32_t s_imgSyncPixCrc = 0;
+static uint8_t  s_bmpRowBuf[X9S3_BMP_ROW_BUF_MAX];
+
+static void st7701s3LoadCacheManifest()
+{
+  if (s_cacheLoaded || !sdMounted()) return;
+  s_cacheLoaded = true;
+  memset(&s_cacheFile, 0, sizeof(s_cacheFile));
+  s_cacheFile.magic = X9S3_CACHE_MAGIC;
+
+  FIL f;
+  if (f_open(&f, X9S3_CACHE_MANIFEST_PATH, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
+    return;
+  }
+  UINT br = 0;
+  if (f_read(&f, &s_cacheFile, sizeof(s_cacheFile), &br) != FR_OK ||
+      br < 8 || s_cacheFile.magic != X9S3_CACHE_MAGIC ||
+      s_cacheFile.count > X9S3_CACHE_MAX_ENTRIES) {
+    memset(&s_cacheFile, 0, sizeof(s_cacheFile));
+    s_cacheFile.magic = X9S3_CACHE_MAGIC;
+  }
+  f_close(&f);
+}
+
+static bool st7701s3CacheContains(const char * name, uint32_t crc)
+{
+  st7701s3LoadCacheManifest();
+  for (uint32_t i = 0; i < s_cacheFile.count; i++) {
+    if (strcmp(s_cacheFile.entries[i].name, name) == 0 &&
+        s_cacheFile.entries[i].crc32 == crc) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void st7701s3CacheRecord(const char * name, uint32_t crc)
+{
+  if (!sdMounted() || !name || name[0] == '\0') return;
+  st7701s3LoadCacheManifest();
+  bool found = false;
+  for (uint32_t i = 0; i < s_cacheFile.count; i++) {
+    if (strcmp(s_cacheFile.entries[i].name, name) == 0) {
+      s_cacheFile.entries[i].crc32 = crc;
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    uint32_t idx = (s_cacheFile.count < X9S3_CACHE_MAX_ENTRIES) ? s_cacheFile.count++ : (X9S3_CACHE_MAX_ENTRIES - 1);
+    memset(s_cacheFile.entries[idx].name, 0, 12);
+    strncpy(s_cacheFile.entries[idx].name, name, 11);
+    s_cacheFile.entries[idx].crc32 = crc;
+  }
+  FIL f;
+  if (f_open(&f, X9S3_CACHE_MANIFEST_PATH, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) {
+    UINT bw = 0;
+    uint32_t sz = 8u + s_cacheFile.count * (uint32_t)sizeof(X9S3CacheEntry);
+    f_write(&f, &s_cacheFile, sz, &bw);
+    f_close(&f);
+  }
+}
+
+void st7701s3NotifyModelBitmap(const char * bitmapName)
+{
+  char norm[12];
+  st7701s3NormBmpName(bitmapName, norm);
+  s_imgSyncActive = false;
+  memcpy(s_curBmpName, norm, 12);
+  s_curBmpCrc = 0;
+
+  if (norm[0] == '\0' || !sdMounted()) {
+    return;
+  }
+
+  char path[32];
+  size_t plen = strlen(BITMAPS_PATH);
+  memcpy(path, BITMAPS_PATH, plen);
+  path[plen++] = '/';
+  size_t nlen = strlen(norm);
+  memcpy(path + plen, norm, nlen);
+  plen += nlen;
+  memcpy(path + plen, BMP_EXT, sizeof(BMP_EXT));
+
+  FIL f;
+  if (f_open(&f, path, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
+    return;
+  }
+
+  uint8_t hdr[54];
+  UINT br = 0;
+  if (f_read(&f, hdr, sizeof(hdr), &br) != FR_OK || br < 54 || hdr[0] != 'B' || hdr[1] != 'M') {
+    f_close(&f);
+    return;
+  }
+
+  uint32_t dataOff = st7701s3RdLe32(hdr + 10);
+  uint32_t ihSize  = st7701s3RdLe32(hdr + 14);
+  int32_t  sw      = (int32_t)st7701s3RdLe32(hdr + 18);
+  int32_t  sh      = (int32_t)st7701s3RdLe32(hdr + 22);
+  uint16_t bpp     = st7701s3RdLe16(hdr + 28);
+  uint32_t comp    = st7701s3RdLe32(hdr + 30);
+  bool topDown     = (sh < 0);
+  if (topDown) sh = -sh;
+
+  if (ihSize < 40 || sw <= 0 || sh <= 0 || sw > 1024 || sh > 1024 ||
+      !(bpp == 4 || bpp == 8 || bpp == 16 || bpp == 24 || bpp == 32) ||
+      !(comp == 0 || (comp == 3 && bpp == 16))) {
+    f_close(&f);
+    return;
+  }
+
+  uint32_t rowStride = ((((uint32_t)sw * bpp) + 31u) / 32u) * 4u;
+  if (rowStride == 0 || rowStride > sizeof(s_bmpRowBuf)) {
+    f_close(&f);
+    return;
+  }
+
+  // 快速计算原文件 CRC32（决定是否已在 ESP32 片内 Flash 缓存过）
+  uint32_t fileCrc = st7701s3Crc32Step(0, hdr, br);
+  uint8_t cbuf[512];
+  while (f_read(&f, cbuf, sizeof(cbuf), &br) == FR_OK && br > 0) {
+    fileCrc = st7701s3Crc32Step(fileCrc, cbuf, br);
+  }
+  if (fileCrc == 0) fileCrc = 1;
+  s_curBmpCrc = fileCrc;
+
+  if (st7701s3CacheContains(norm, fileCrc)) {
+    // 命中已同步清单：ESP32 片内 Flash 已有该图，零 SPI 传输、零延迟！
+    f_close(&f);
+    return;
+  }
+
+  // 首次遇到新图或改过的图：读取调色板（若 4/8bpp）并启动非阻塞后台 9 帧同步
+  if (bpp == 4 || bpp == 8) {
+    uint32_t palOff = 14u + ihSize;
+    uint32_t palCnt = (bpp == 4) ? 16u : 256u;
+    if (palOff + palCnt * 4u > dataOff && dataOff > palOff) {
+      palCnt = (dataOff - palOff) / 4u;
+    }
+    memset(s_imgSyncPal, 0, sizeof(s_imgSyncPal));
+    if (f_lseek(&f, palOff) == FR_OK) {
+      for (uint32_t i = 0; i < palCnt && i < 256u; i++) {
+        uint8_t pe[4];
+        if (f_read(&f, pe, 4, &br) != FR_OK || br < 4) break;
+        s_imgSyncPal[i] = (uint16_t)(((pe[2] >> 3) << 11) | ((pe[1] >> 2) << 5) | (pe[0] >> 3));
+      }
+    }
+  }
+  f_close(&f);
+
+  strncpy(s_imgSyncPath, path, sizeof(s_imgSyncPath) - 1);
+  s_imgSyncPath[sizeof(s_imgSyncPath) - 1] = '\0';
+  s_imgSyncFileCrc   = fileCrc;
+  s_imgSyncDataOff   = dataOff;
+  s_imgSyncRowStride = rowStride;
+  s_imgSyncSrcW      = (uint16_t)sw;
+  s_imgSyncSrcH      = (uint16_t)sh;
+  s_imgSyncBpp       = bpp;
+  s_imgSyncComp      = comp;
+  s_imgSyncTopDown   = topDown;
+  s_imgSyncRow       = 0;
+  s_imgSyncPixCrc    = 0;
+  s_imgSyncActive    = true;
+}
+
+static uint16_t st7701s3SampleBmpPixel(const uint8_t * row, uint32_t sx)
+{
+  if (s_imgSyncBpp == 24) {
+    const uint8_t * p = row + sx * 3u;
+    return (uint16_t)(((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3));
+  } else if (s_imgSyncBpp == 32) {
+    const uint8_t * p = row + sx * 4u;
+    return (uint16_t)(((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3));
+  } else if (s_imgSyncBpp == 16) {
+    uint16_t v = st7701s3RdLe16(row + sx * 2u);
+    if (s_imgSyncComp == 3) return v; // RGB565
+    // RGB555 -> RGB565
+    uint16_t r5 = (v >> 10) & 0x1Fu;
+    uint16_t g5 = (v >> 5) & 0x1Fu;
+    uint16_t b5 = v & 0x1Fu;
+    return (uint16_t)((r5 << 11) | (g5 << 6) | b5);
+  } else if (s_imgSyncBpp == 8) {
+    return s_imgSyncPal[row[sx]];
+  } else {
+    uint8_t b = row[sx >> 1];
+    uint8_t idx = (sx & 1u) ? (b & 0x0Fu) : (b >> 4);
+    return s_imgSyncPal[idx];
+  }
+}
+
+// 每帧最多后台传输 8 行 (1920 B)，9 帧 (~180 ms) 传完即落盘 ESP32 Flash，之后永久零传输
+static void st7701s3PumpImgSync()
+{
+  if (!s_imgSyncActive || !sdMounted()) return;
+  // 留足空间避免挤占本帧正常 UI 叠层（仅在剩余容量 >= 2100 B 时发片）
+  if (x9s3PayloadLen + 2100 > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) return;
+
+  FIL f;
+  if (f_open(&f, s_imgSyncPath, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
+    s_imgSyncActive = false;
+    return;
+  }
+
+  if (s_imgSyncRow == 0) {
+    x9s3_img_begin_t ib;
+    memset(&ib, 0, sizeof(ib));
+    memcpy(ib.name, s_curBmpName, 12);
+    ib.crc32      = s_imgSyncFileCrc;
+    ib.width      = X9S3_IMG_W;
+    ib.height     = X9S3_IMG_H;
+    ib.fmt        = X9S3_IMG_FMT_RGB565;
+    ib.data_bytes = X9S3_IMG_PIX_BYTES;
+    uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+    dst[0] = X9S3_REC_IMG_BEGIN;
+    dst[1] = (uint8_t)sizeof(ib);
+    memcpy(dst + 2, &ib, sizeof(ib));
+    x9s3PayloadLen += (uint16_t)(2 + sizeof(ib));
+  }
+
+  // 等比居中裁切 (5:3 cover fit)，绝不拉伸变形
+  uint32_t sw = s_imgSyncSrcW, sh = s_imgSyncSrcH;
+  uint32_t cropW = sw, cropH = sh, cropX0 = 0, cropY0 = 0;
+  if (sw * X9S3_IMG_H >= sh * X9S3_IMG_W) {
+    cropW = (sh * X9S3_IMG_W) / X9S3_IMG_H;
+    if (cropW < 1) cropW = 1;
+    cropX0 = (sw - cropW) / 2u;
+  } else {
+    cropH = (sw * X9S3_IMG_H) / X9S3_IMG_W;
+    if (cropH < 1) cropH = 1;
+    cropY0 = (sh - cropH) / 2u;
+  }
+
+  int32_t lastSy = -1;
+  uint8_t linePix[X9S3_IMG_W * 2];
+  for (int step = 0; step < 8 && s_imgSyncRow < X9S3_IMG_H; step++, s_imgSyncRow++) {
+    uint32_t sy = cropY0 + ((uint32_t)s_imgSyncRow * cropH + cropH / 2u) / X9S3_IMG_H;
+    if (sy >= sh) sy = sh - 1u;
+    if ((int32_t)sy != lastSy) {
+      uint32_t fileRow = s_imgSyncTopDown ? sy : (sh - 1u - sy);
+      uint32_t foff = s_imgSyncDataOff + fileRow * s_imgSyncRowStride;
+      UINT br = 0;
+      if (f_lseek(&f, foff) != FR_OK || f_read(&f, s_bmpRowBuf, s_imgSyncRowStride, &br) != FR_OK ||
+          br < s_imgSyncRowStride) {
+        f_close(&f);
+        s_imgSyncActive = false;
+        return;
+      }
+      lastSy = (int32_t)sy;
+    }
+
+    for (uint32_t dx = 0; dx < X9S3_IMG_W; dx++) {
+      uint32_t sx = cropX0 + (dx * cropW + cropW / 2u) / X9S3_IMG_W;
+      if (sx >= sw) sx = sw - 1u;
+      uint16_t c = st7701s3SampleBmpPixel(s_bmpRowBuf, sx);
+      linePix[dx * 2u]     = (uint8_t)(c & 0xFFu);
+      linePix[dx * 2u + 1] = (uint8_t)(c >> 8);
+    }
+
+    s_imgSyncPixCrc = st7701s3Crc32Step(s_imgSyncPixCrc, linePix, sizeof(linePix));
+
+    // 每行恰好 240 B，单条 X9S3_REC_IMG_CHUNK (rlen = 4 + 240 = 244 <= 255)
+    uint32_t off = (uint32_t)s_imgSyncRow * sizeof(linePix);
+    uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+    dst[0] = X9S3_REC_IMG_CHUNK;
+    dst[1] = (uint8_t)(4u + sizeof(linePix));
+    dst[2] = (uint8_t)(off & 0xFFu);
+    dst[3] = (uint8_t)((off >> 8) & 0xFFu);
+    dst[4] = (uint8_t)((off >> 16) & 0xFFu);
+    dst[5] = (uint8_t)((off >> 24) & 0xFFu);
+    memcpy(dst + 6, linePix, sizeof(linePix));
+    x9s3PayloadLen += (uint16_t)(2u + 4u + sizeof(linePix));
+  }
+  f_close(&f);
+
+  if (s_imgSyncRow >= X9S3_IMG_H) {
+    x9s3_img_end_t ie;
+    ie.crc32      = s_imgSyncPixCrc;
+    ie.data_bytes = X9S3_IMG_PIX_BYTES;
+    uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+    dst[0] = X9S3_REC_IMG_END;
+    dst[1] = (uint8_t)sizeof(ie);
+    memcpy(dst + 2, &ie, sizeof(ie));
+    x9s3PayloadLen += (uint16_t)(2 + sizeof(ie));
+    s_imgSyncActive = false;
+    st7701s3CacheRecord(s_curBmpName, s_imgSyncFileCrc);
+  }
+}
+
+static void st7701s3QueueModelMeta()
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_model_meta_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) return;
+
+  if (s_curBmpName[0] == '\0' && g_model.header.bitmap[0] != '\0' && sdMounted()) {
+    st7701s3NotifyModelBitmap(g_model.header.bitmap);
+  }
+
+  x9s3_model_meta_t meta;
+  memset(&meta, 0, sizeof(meta));
+  memcpy(meta.bitmap_name, s_curBmpName, sizeof(meta.bitmap_name));
+  meta.bitmap_crc32 = s_curBmpCrc;
+
+  const char * cn = st7701s3GetCnModelName(g_eeGeneral.currModel, g_model.header.name);
+  if (cn && cn[0] != '\0') {
+    strncpy(meta.model_utf8, cn, sizeof(meta.model_utf8) - 1);
+  } else {
+    size_t n = 0;
+    while (n < LEN_MODEL_NAME && n < sizeof(meta.model_utf8) - 1 && g_model.header.name[n] != '\0') {
+      meta.model_utf8[n] = g_model.header.name[n];
+      n++;
+    }
+  }
+
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_MODEL_META;
+  dst[1] = (uint8_t)sizeof(meta);
+  memcpy(dst + 2, &meta, sizeof(meta));
+  x9s3PayloadLen += recBytes;
+}
 
 static void st7701s3SpiSendByte(uint8_t byte)
 {
@@ -839,7 +1379,9 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
 
   if (scrId == X9S3_SCR_MAIN) {
     st7701s3QueueMainData();
+    st7701s3QueueModelMeta();
   }
+  st7701s3PumpImgSync();
 }
 
 static void st7701s3SendPacket()

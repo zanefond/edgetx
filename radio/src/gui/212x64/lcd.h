@@ -55,6 +55,8 @@ void st7701s3InvertLine(int8_t line);
 void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h);
 void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
                          uint8_t popupOffset, uint8_t extraFlags);
+void st7701s3NotifyModelBitmap(const char * bitmapName);
+const char * st7701s3GetCnModelName(uint8_t modelId, const char * asciiName);
 uint8_t st7701s3GetThemeId();
 #endif
 

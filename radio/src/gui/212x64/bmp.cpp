@@ -202,6 +202,9 @@ void loadLogoBitmap(uint8_t* bitmap)
 
 bool loadModelBitmap(char * name, uint8_t * bitmap)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  st7701s3NotifyModelBitmap(name);
+#endif
   uint8_t len = zlen(name, LEN_BITMAP_NAME);
   if (len > 0) {
     char lfn[] = BITMAPS_PATH "/xxxxxxxxxx.bmp";

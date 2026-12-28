@@ -56,7 +56,16 @@ enum x9s3_rec_type {
     X9S3_REC_HD_TEXT       = 0x0C, // x9s3_hd_text_t + UTF-8 ：904x276 高清彩色文字（支持对齐）
     X9S3_REC_UI_STATE      = 0x0D, // x9s3_ui_state_t ：当前界面语义状态（页面/层级/标签/焦点/编辑/弹窗）
     X9S3_REC_UI_MAIN       = 0x0E, // x9s3_ui_main_t  ：主界面结构化遥测/计时/微调/通道数据
+    X9S3_REC_MODEL_META    = 0x0F, // x9s3_model_meta_t：模型完整 UTF-8 中文名 + 图片名 + 文件 CRC32
+    X9S3_REC_IMG_BEGIN     = 0x10, // x9s3_img_begin_t ：开始同步一张新的模型彩图（仅首次/修改时发一次）
+    X9S3_REC_IMG_CHUNK     = 0x11, // x9s3_img_chunk_t + 数据片（每片 ≤240 B）
+    X9S3_REC_IMG_END       = 0x12, // x9s3_img_end_t   ：彩图传输结束并校验写入 ESP32 片内 Flash
 };
+
+#define X9S3_IMG_W             120
+#define X9S3_IMG_H             72
+#define X9S3_IMG_FMT_RGB565    1
+#define X9S3_IMG_PIX_BYTES     (X9S3_IMG_W * X9S3_IMG_H * 2)  // 17280 B
 
 enum x9s3_screen_id {
     X9S3_SCR_UNKNOWN        = 0,
@@ -290,6 +299,32 @@ typedef struct __attribute__((packed)) {
     uint8_t  sub_view;
     uint8_t  curr_model;
 } x9s3_ui_main_t;
+
+typedef struct __attribute__((packed)) {
+    char     bitmap_name[12]; // 模型图片文件名（不含 .bmp 后缀，NUL 结尾）
+    uint32_t bitmap_crc32;    // SD 卡图片文件 CRC32（0 表示无自定义图，仅按名匹配内置图）
+    char     model_utf8[24];  // 完整 UTF-8 中文/英文模型名（最多 8 个汉字，NUL 结尾）
+} x9s3_model_meta_t;
+
+typedef struct __attribute__((packed)) {
+    char     name[12];        // 图片文件名（不含扩展名，小写，NUL 结尾）
+    uint32_t crc32;           // SD 卡原文件 CRC32（用于去重与缓存命中）
+    uint16_t width;           // 像素宽（X9S3_IMG_W = 120）
+    uint16_t height;          // 像素高（X9S3_IMG_H = 72）
+    uint8_t  fmt;             // X9S3_IMG_FMT_RGB565 = 1
+    uint8_t  reserved;
+    uint32_t data_bytes;      // 总像素字节数（17280）
+} x9s3_img_begin_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t offset;          // 字节偏移
+    // uint8_t data[rlen - 4];
+} x9s3_img_chunk_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t crc32;           // 像素载荷 IEEE CRC32
+    uint32_t data_bytes;      // 总像素字节数
+} x9s3_img_end_t;
 
 // X9FT (STHeiti Medium 28px) ASCII 0x20..0x7E 物理像素步进表（与 ESP32-S3 font.bin 严格一致）
 static inline uint8_t x9s3AsciiAdv28(uint8_t c)
