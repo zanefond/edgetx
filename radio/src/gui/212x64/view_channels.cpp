@@ -29,6 +29,14 @@ struct ViewChannelsState {
 
 static ViewChannelsState viewChannels = { false, false, false };
 
+#if defined(ST7701_S3_LCD) && !defined(BOOT)
+void st7701s3GetChannelsViewState(bool & secondPage, bool & mixersView)
+{
+  secondPage = viewChannels.secondPage;
+  mixersView = viewChannels.mixersView;
+}
+#endif
+
 void menuChannelsView(event_t event)
 {
   uint8_t ch = 0;

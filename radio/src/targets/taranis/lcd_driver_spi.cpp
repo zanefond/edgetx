@@ -298,8 +298,8 @@ void lcdWriteAddress(uint8_t x, uint8_t y)
 volatile bool lcd_busy;
 
 #if defined(ST7701_S3_LCD) && !defined(BOOT)
-// Reserve tail room for UI_STATE (17B) + UI_MAIN (65B) + MODEL_META (42B) + THEME (3B) + BACKLIGHT (3B) = 130B
-#define X9S3_TAIL_RESERVE 192
+// Reserve tail room for UI_STATE (20B) + UI_CHANNELS (166B) + THEME (3B) + BACKLIGHT (3B)
+#define X9S3_TAIL_RESERVE 240
 static uint8_t x9s3Buf[X9S3_HDR_LEN + X9S3_MAX_PAYLOAD];
 static uint16_t x9s3PayloadLen = 0;
 
@@ -1188,9 +1188,13 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount, ui
     return X9S3_SCR_CURVE_EDIT;
   }
 
+  if (h == menuMainViewChannelsMonitor || h == menuChannelsView) {
+    return X9S3_SCR_CHANNELS;
+  }
+
   // Graphics-heavy screens stay on the crisp 4bpp color path
   if (h == menuModelExpoOne || h == menuModelMixOne || h == menuModelFailsafe ||
-      h == menuMainViewChannelsMonitor || h == menuChannelsView || h == menuViewTelemetry ||
+      h == menuViewTelemetry ||
       h == menuRadioCalibration || h == menuFirstCalib ||
       h == menuRadioDiagKeys || h == menuRadioDiagAnalogs ||
       h == menuStatisticsView || h == menuStatisticsDebug || h == menuStatisticsDebug2) {
@@ -1531,6 +1535,67 @@ static void st7701s3QueueCurveData(bool isEdit)
   x9s3PayloadLen += recBytes;
 }
 
+extern void st7701s3GetChannelsViewState(bool & secondPage, bool & mixersView);
+
+static void st7701s3QueueChannelsData()
+{
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_ui_channels_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) return;
+
+  bool secondPage = false;
+  bool mixersView = false;
+  st7701s3GetChannelsViewState(secondPage, mixersView);
+
+  x9s3_ui_channels_t chd;
+  memset(&chd, 0, sizeof(chd));
+
+  uint8_t fl = 0;
+  if (mixersView) fl |= X9S3_CH_F_MIXERS;
+  if (secondPage) fl |= X9S3_CH_F_SECOND_PG;
+  if (g_model.extendedLimits) fl |= X9S3_CH_F_EXT_LIMITS;
+  uint8_t u = (g_eeGeneral.ppmunit == PPM_US) ? 2u :
+              ((g_eeGeneral.ppmunit == PPM_PERCENT_PREC1) ? 1u : 0u);
+  fl |= (uint8_t)((u << X9S3_CH_UNIT_SHIFT) & X9S3_CH_UNIT_MASK);
+  chd.flags = fl;
+  chd.first_ch = secondPage ? 16 : 0;
+
+  int16_t limits = 512 * 2;
+  if (mixersView) limits *= 2;
+  else if (g_model.extendedLimits) limits = (int16_t)((int32_t)limits * LIMIT_EXT_PERCENT / 100);
+  chd.limits = limits;
+
+  for (uint8_t i = 0; i < 16; i++) {
+    uint8_t ch = (uint8_t)(chd.first_ch + i);
+    if (ch >= MAX_OUTPUT_CHANNELS) break;
+    int32_t val = mixersView ? ex_chans[ch] : channelOutputs[ch];
+    if (val > 32767) val = 32767;
+    if (val < -32768) val = -32768;
+    chd.val[i] = (int16_t)val;
+
+    int32_t dv;
+    if (g_eeGeneral.ppmunit == PPM_US) {
+      dv = PPM_CH_CENTER(ch) + val / 2;
+    } else if (g_eeGeneral.ppmunit == PPM_PERCENT_PREC1) {
+      dv = calcRESXto1000(val);
+    } else {
+      dv = calcRESXto1000(val) / 10;
+    }
+    if (dv > 32767) dv = 32767;
+    if (dv < -32768) dv = -32768;
+    chd.disp[i] = (int16_t)dv;
+
+    size_t ncopy = sizeof(g_model.limitData[ch].name);
+    if (ncopy > sizeof(chd.names[i])) ncopy = sizeof(chd.names[i]);
+    memcpy(chd.names[i], g_model.limitData[ch].name, ncopy);
+  }
+
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_UI_CHANNELS;
+  dst[1] = (uint8_t)sizeof(x9s3_ui_channels_t);
+  memcpy(dst + 2, &chd, sizeof(x9s3_ui_channels_t));
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
                          uint8_t popupOffset, uint8_t extraFlags)
 {
@@ -1583,6 +1648,8 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
     }
   } else if (scrId == X9S3_SCR_CURVES || scrId == X9S3_SCR_CURVE_EDIT) {
     st7701s3QueueCurveData(scrId == X9S3_SCR_CURVE_EDIT);
+  } else if (scrId == X9S3_SCR_CHANNELS) {
+    st7701s3QueueChannelsData();
   }
   st7701s3PumpImgSync();
 }

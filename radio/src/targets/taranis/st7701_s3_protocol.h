@@ -62,6 +62,7 @@ enum x9s3_rec_type {
     X9S3_REC_IMG_END       = 0x12, // x9s3_img_end_t   ：彩图传输结束并校验写入 ESP32 片内 Flash
     X9S3_REC_UI_CURVE      = 0x13, // x9s3_ui_curve_t  ：曲线页/曲线编辑页实时曲线采样与控制点
     X9S3_REC_UI_MAIN_EXT   = 0x14, // x9s3_ui_main_ext_t：主界面子视图（摇杆/开关/旋钮/逻辑开关）
+    X9S3_REC_UI_CHANNELS   = 0x15, // x9s3_ui_channels_t：通道查看 / 混控查看 16 通道实时数据
 };
 
 #define X9S3_IMG_W             120
@@ -79,6 +80,7 @@ enum x9s3_screen_id {
     X9S3_SCR_LUA            = 6,
     X9S3_SCR_CURVES         = 7,
     X9S3_SCR_CURVE_EDIT     = 8,
+    X9S3_SCR_CHANNELS       = 9,
 };
 
 enum x9s3_popup_kind {
@@ -112,6 +114,12 @@ enum x9s3_popup_kind {
 #define X9S3_TMR_F_RUNNING     0x02
 #define X9S3_TMR_F_NEGATIVE    0x04
 #define X9S3_TMR_F_PERSISTENT  0x08
+
+#define X9S3_CH_F_MIXERS       0x01
+#define X9S3_CH_F_SECOND_PG    0x02
+#define X9S3_CH_F_EXT_LIMITS   0x04
+#define X9S3_CH_UNIT_SHIFT     3
+#define X9S3_CH_UNIT_MASK      0x18 // 0=%, 1=%.1, 2=us
 
 #define X9S3_HD_OX            28
 #define X9S3_HD_OY            22
@@ -302,6 +310,15 @@ typedef struct __attribute__((packed)) {
     uint8_t  ls_defined[8]; // L01..L64 已定义位图
     uint8_t  ls_active[8];  // L01..L64 当前激活位图
 } x9s3_ui_main_ext_t;       // 32 bytes
+
+typedef struct __attribute__((packed)) {
+    uint8_t  flags;         // X9S3_CH_F_*
+    uint8_t  first_ch;      // 0 (CH1..16) 或 16 (CH17..32)
+    int16_t  limits;        // 满量程基准 (1024 / 1536 / 2048)
+    int16_t  val[16];       // 原始通道/混控值 (-2048..+2048)
+    int16_t  disp[16];      // 精确显示数值 (us / 0.1% / %)
+    char     names[16][6];  // 通道名（最多 6 字节，不保证 NUL 结尾）
+} x9s3_ui_channels_t;       // 164 bytes
 
 typedef struct __attribute__((packed)) {
     char     model_name[16];
