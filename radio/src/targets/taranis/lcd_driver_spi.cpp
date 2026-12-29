@@ -1165,6 +1165,7 @@ static int32_t      s_mapVisTy0 = 0, s_mapVisTy1 = -1;
 
 // 当前正在后台流式推送的单个瓦片状态
 static bool         s_mapTxActive  = false;
+static uint8_t      s_mapCooldown  = 0;
 static uint8_t      s_mapTxSlot    = 0;
 static uint8_t      s_mapTxLayer   = 0;
 static uint8_t      s_mapTxZoom    = 0;
@@ -1201,6 +1202,7 @@ static void st7701s3MapClearCache(bool bumpEpoch)
   memset(s_mapNegKeys, 0, sizeof(s_mapNegKeys));
   s_mapNegPos = 0;
   s_mapTxActive = false;
+  s_mapCooldown = 0;
   s_mapPendCount = 0;
   if (bumpEpoch) {
     s_mapEpoch++;
@@ -1535,7 +1537,7 @@ bool st7701s3GetMapInfo(uint8_t layerIdx, uint8_t * layerCount, uint8_t * zMin, 
   return true;
 }
 
-// 每帧利用剩余 payload 空间后台推送最多 10 个 240B 瓦片分片 (~2.4 KB/帧)，零阻塞 UI
+// 每帧利用剩余 payload 空间后台推送最多 8 个 240B 瓦片分片 (~1.9 KB/帧)，零阻塞 UI
 static void st7701s3PumpMapSync()
 {
   if (!s_mapViewThisFrame || !s_mapLoaded || s_imgSyncActive || !sdMounted()) {
@@ -1543,6 +1545,11 @@ static void st7701s3PumpMapSync()
     return;
   }
   s_mapViewThisFrame = false;
+
+  if (s_mapCooldown > 0) {
+    s_mapCooldown--;
+    return;
+  }
 
   // 预留尾部给 THEME (3B) + BACKLIGHT (3B) + 余量
   const uint16_t kMaxPayload = (uint16_t)(X9S3_MAX_PAYLOAD - 16);
@@ -1571,11 +1578,11 @@ static void st7701s3PumpMapSync()
       continue;
     }
 
-    // 快速计算该 JPEG 瓦片的 IEEE CRC32（512 B 栈缓冲，~1 ms）
+    // 快速计算该 JPEG 瓦片的 IEEE CRC32（静态 512 B 缓冲节省任务栈，~1 ms）
     if (f_lseek(&f, fOff) != FR_OK) break;
     uint32_t crc = 0;
     uint32_t rem = fLen;
-    uint8_t cbuf[512];
+    static uint8_t cbuf[512];
     bool readOk = true;
     while (rem > 0) {
       UINT want = (rem > sizeof(cbuf)) ? (UINT)sizeof(cbuf) : (UINT)rem;
@@ -1622,9 +1629,9 @@ static void st7701s3PumpMapSync()
     break;
   }
 
-  // 每帧推送最多 10 个 240B 分片 (~2.4 KB/帧)
+  // 每帧推送最多 8 个 240B 分片 (~1.9 KB/帧)，避免拥塞 ESP32 端接收队列
   int chunksSent = 0;
-  while (s_mapTxActive && s_mapTxOffset < s_mapTxLen && chunksSent < 10) {
+  while (s_mapTxActive && s_mapTxOffset < s_mapTxLen && chunksSent < 8) {
     uint16_t rem = (uint16_t)(s_mapTxLen - s_mapTxOffset);
     uint16_t cLen = (rem > 240u) ? 240u : rem;
     uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_map_tile_chunk_t) + cLen);
@@ -1652,7 +1659,7 @@ static void st7701s3PumpMapSync()
     chunksSent++;
   }
 
-  // 传完最后一片则发 END 并更新确定性影子 LRU 表
+  // 传完最后一片则发 END 并更新确定性影子 LRU 表，留 1 帧空档给 ESP32 完成 tjpgd 解码
   if (s_mapTxActive && s_mapTxOffset >= s_mapTxLen) {
     const uint16_t endRec = (uint16_t)(2 + sizeof(x9s3_map_tile_end_t));
     if (x9s3PayloadLen + endRec <= kMaxPayload) {
@@ -1674,6 +1681,7 @@ static void st7701s3PumpMapSync()
       sl.ty      = s_mapTxY;
       sl.lastUse = ++s_mapTick;
       s_mapTxActive = false;
+      s_mapCooldown = 1;
     }
   }
 
@@ -1792,7 +1800,7 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount, ui
   tabMask  = 0;
 
 #if defined(LUA)
-  if (scriptInternalData[0].reference == SCRIPT_STANDALONE) {
+  if (lsScripts != nullptr && scriptInternalData[0].reference == SCRIPT_STANDALONE) {
     return X9S3_SCR_LUA;
   }
   if (menuHandlers[menuLevel] == menuViewTelemetry &&
@@ -1819,7 +1827,7 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount, ui
     return X9S3_SCR_CHANNELS;
   }
 
-  // Graphics-heavy screens stay on the crisp 4bpp color path
+  // Graphics-heavy screens stay on the crisp 8bpp color canvas path
   if (h == menuModelExpoOne || h == menuModelMixOne || h == menuModelFailsafe ||
       h == menuViewTelemetry ||
       h == menuRadioCalibration || h == menuFirstCalib ||
@@ -2231,28 +2239,47 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
     return;
   }
 
+  const bool forcedMainView = (extraFlags & (X9S3_UIF_USB_MSC | X9S3_UIF_ABNORMAL_BOOT)) != 0;
+  if (extraFlags & X9S3_UIF_USB_MSC) {
+    // 进入 USB SD 卡模式时 SD 已卸载：立即清空地图缓存与探测退避，拔出 USB 后毫秒级重新挂载最新 .mpack
+    if (s_mapLoaded || s_mapTxActive) {
+      s_mapLoaded = false;
+      st7701s3MapClearCache(true);
+    }
+    s_mapLastProbeMs = 0;
+  }
+
   uint8_t tabIdx = 0, tabCnt = 0;
   uint16_t tabMask = 0;
-  uint8_t scrId = st7701s3ClassifyScreen(tabIdx, tabCnt, tabMask);
-
+  uint8_t scrId;
   uint8_t uif = extraFlags;
-  if (isModelMenuDisplayed()) uif |= X9S3_UIF_MODEL_MENU;
-  if (isRadioMenuDisplayed()) uif |= X9S3_UIF_RADIO_MENU;
-  if (s_copyMode != 0)        uif |= X9S3_UIF_COPY_MODE;
-  if (NO_HIGHLIGHT())         uif |= X9S3_UIF_NO_HIGHLIGHT;
+
+  if (forcedMainView) {
+    // perMain() 在 USB MSC / 异常重启时直接绘制 menuMainView(0) 并绕过 guiMain()；
+    // 强制上报 X9S3_SCR_MAIN 并附带完整主界面数据，彻底消除脚本页退回旧画面与模型设置页错乱！
+    scrId  = X9S3_SCR_MAIN;
+    tabIdx = g_model.view;
+    tabCnt = VIEW_COUNT;
+  } else {
+    scrId = st7701s3ClassifyScreen(tabIdx, tabCnt, tabMask);
+    if (isModelMenuDisplayed()) uif |= X9S3_UIF_MODEL_MENU;
+    if (isRadioMenuDisplayed()) uif |= X9S3_UIF_RADIO_MENU;
+    if (s_copyMode != 0)        uif |= X9S3_UIF_COPY_MODE;
+    if (NO_HIGHLIGHT())         uif |= X9S3_UIF_NO_HIGHLIGHT;
 #if defined(GVARS)
-  if (gvarDisplayTimer > 0)   uif |= X9S3_UIF_GVAR_POPUP;
+    if (gvarDisplayTimer > 0)   uif |= X9S3_UIF_GVAR_POPUP;
 #endif
+  }
 
   x9s3_ui_state_t st;
   st.screen_id    = scrId;
-  st.menu_level   = menuLevel;
+  st.menu_level   = forcedMainView ? 0 : menuLevel;
   st.tab_index    = tabIdx;
   st.tab_count    = tabCnt;
-  st.v_pos        = (uint16_t)menuVerticalPosition;
-  st.v_offset     = (uint16_t)menuVerticalOffset;
-  st.h_pos        = (int8_t)menuHorizontalPosition;
-  st.edit_mode    = s_editMode;
+  st.v_pos        = forcedMainView ? 0 : (uint16_t)menuVerticalPosition;
+  st.v_offset     = forcedMainView ? 0 : (uint16_t)menuVerticalOffset;
+  st.h_pos        = forcedMainView ? 0 : (int8_t)menuHorizontalPosition;
+  st.edit_mode    = forcedMainView ? 0 : s_editMode;
   st.popup_kind   = popupKind;
   st.popup_sel    = popupSel;
   st.popup_count  = popupCount;
@@ -2278,7 +2305,9 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
   } else if (scrId == X9S3_SCR_CHANNELS) {
     st7701s3QueueChannelsData();
   }
-  st7701s3PumpImgSync();
+  if (!(extraFlags & X9S3_UIF_USB_MSC)) {
+    st7701s3PumpImgSync();
+  }
 }
 
 static void st7701s3SendPacket()
