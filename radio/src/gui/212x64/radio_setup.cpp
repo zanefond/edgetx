@@ -538,7 +538,6 @@ void menuRadioSetup(event_t event)
         break;
 
       case ITEM_RADIO_SETUP_FLASH_BEEP:
-        lcdDrawTextIndented(y, STR_ALARM);
         g_eeGeneral.alarmsFlash = editCheckBox(g_eeGeneral.alarmsFlash, RADIO_SETUP_2ND_COLUMN, y, STR_ALARM, attr, event, INDENT_WIDTH) ;
         break;
 
