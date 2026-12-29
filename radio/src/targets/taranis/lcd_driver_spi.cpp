@@ -879,6 +879,8 @@ uint8_t st7701s3GetThemeId()
   return 0;
 }
 
+static bool s_mapViewThisFrame = false;
+
 void st7701s3ResetFrame()
 {
   uint8_t * pay = x9s3Buf + X9S3_HDR_LEN;
@@ -1156,7 +1158,6 @@ static uint8_t      s_mapNegPos = 0;
 #define X9S3_MAP_PEND_MAX 10
 static X9S3MapReq   s_mapPend[X9S3_MAP_PEND_MAX];
 static uint8_t      s_mapPendCount = 0;
-static bool         s_mapViewThisFrame = false;
 static uint8_t      s_mapCurLayer = 0;
 static uint8_t      s_mapCurZoom  = 15;
 static int32_t      s_mapVisTx0 = 0, s_mapVisTx1 = -1;
@@ -1678,6 +1679,8 @@ static void st7701s3PumpMapSync()
 
   f_close(&f);
 }
+
+void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h)
 {
   if (w <= 0 || h <= 0) {
     return;
