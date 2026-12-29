@@ -35,6 +35,7 @@
   #include "edgetx.h"
   #if defined(ST7701_S3_LCD)
     #include <string.h>
+    #include <math.h>
     #include "sdcard.h"
     #include "st7701_s3_protocol.h"
     #include "hal/adc_driver.h"
@@ -884,6 +885,7 @@ void st7701s3ResetFrame()
   pay[0] = X9S3_REC_OVERLAY_CLEAR;
   pay[1] = 0;
   x9s3PayloadLen = 2;
+  s_mapViewThisFrame = false;
 }
 
 void st7701s3QueueFill(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t flags, uint8_t level)
@@ -1084,7 +1086,598 @@ void st7701s3QueueHdPolyline(const int16_t * xy, uint8_t count, uint8_t color, u
   x9s3PayloadLen += recBytes;
 }
 
-void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h)
+// ============================================================================
+// 离线真彩瓦片地图 (.mpack "X9MP" v1) FatFs 二分直读 + 12 槽影子 LRU + 后台分片泵
+// ============================================================================
+struct __attribute__((packed)) X9MpLayerEntry {
+  char     name[12];
+  uint8_t  crs;       // 0=WGS84, 1=GCJ02
+  uint8_t  z_min;
+  uint8_t  z_max;
+  uint8_t  reserved;
+};
+
+struct __attribute__((packed)) X9MpHeader {
+  char           magic[4];       // "X9MP"
+  uint16_t       version;        // 1
+  uint8_t        layer_count;    // 1..4
+  uint8_t        flags;
+  uint8_t        z_min;
+  uint8_t        z_max;
+  uint16_t       reserved0;
+  uint32_t       tile_count;
+  uint32_t       index_offset;
+  uint32_t       data_offset;
+  int32_t        center_lat_e7;
+  int32_t        center_lon_e7;
+  X9MpLayerEntry layers[4];
+  uint8_t        pad[32];
+};
+static_assert(sizeof(X9MpHeader) == 128, "X9MpHeader must be 128 bytes");
+
+struct __attribute__((packed)) X9MpIndexEntry {
+  uint64_t key;
+  uint32_t offset;
+  uint32_t length;
+};
+static_assert(sizeof(X9MpIndexEntry) == 16, "X9MpIndexEntry must be 16 bytes");
+
+struct X9S3MapSlot {
+  bool     valid;
+  uint8_t  layer;
+  uint8_t  zoom;
+  uint32_t tx;
+  uint32_t ty;
+  uint32_t lastUse;
+};
+
+struct X9S3MapReq {
+  uint8_t  layer;
+  uint8_t  zoom;
+  uint32_t tx;
+  uint32_t ty;
+  uint32_t dist2;
+};
+
+static bool         s_mapLoaded = false;
+static uint32_t     s_mapLastProbeMs = 0;
+static char         s_mapPath[64];
+static X9MpHeader   s_mapHdr;
+static uint8_t      s_mapEpoch = 1;
+static uint32_t     s_mapTick  = 0;
+static X9S3MapSlot  s_mapSlots[X9S3_MAP_SLOTS];
+
+// 未命中负缓存（避免飞机飞出 .mpack 范围后每帧重复检索 SD 卡）
+#define X9S3_MAP_NEG_MAX 8
+static uint64_t     s_mapNegKeys[X9S3_MAP_NEG_MAX];
+static uint8_t      s_mapNegPos = 0;
+
+// 本帧待推送可见瓦片队列（按距视口中心从近到远排序）
+#define X9S3_MAP_PEND_MAX 10
+static X9S3MapReq   s_mapPend[X9S3_MAP_PEND_MAX];
+static uint8_t      s_mapPendCount = 0;
+static bool         s_mapViewThisFrame = false;
+static uint8_t      s_mapCurLayer = 0;
+static uint8_t      s_mapCurZoom  = 15;
+static int32_t      s_mapVisTx0 = 0, s_mapVisTx1 = -1;
+static int32_t      s_mapVisTy0 = 0, s_mapVisTy1 = -1;
+
+// 当前正在后台流式推送的单个瓦片状态
+static bool         s_mapTxActive  = false;
+static uint8_t      s_mapTxSlot    = 0;
+static uint8_t      s_mapTxLayer   = 0;
+static uint8_t      s_mapTxZoom    = 0;
+static uint32_t     s_mapTxX       = 0;
+static uint32_t     s_mapTxY       = 0;
+static uint32_t     s_mapTxFileOff = 0;
+static uint16_t     s_mapTxLen     = 0;
+static uint16_t     s_mapTxOffset  = 0;
+static uint32_t     s_mapTxCrc     = 0;
+
+static inline uint64_t st7701s3MapKey(uint8_t layer, uint8_t z, uint32_t tx, uint32_t ty)
+{
+  return ((uint64_t)layer << 56) | ((uint64_t)z << 48) |
+         (((uint64_t)tx & 0xFFFFFFULL) << 24) | ((uint64_t)ty & 0xFFFFFFULL);
+}
+
+static bool st7701s3MapEndsWithMpack(const char * name)
+{
+  size_t n = strlen(name);
+  if (n < 7) return false;
+  const char * ext = name + n - 6;
+  static const char kExt[7] = ".mpack";
+  for (int i = 0; i < 6; i++) {
+    char c = ext[i];
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (c != kExt[i]) return false;
+  }
+  return true;
+}
+
+static void st7701s3MapClearCache(bool bumpEpoch)
+{
+  memset(s_mapSlots, 0, sizeof(s_mapSlots));
+  memset(s_mapNegKeys, 0, sizeof(s_mapNegKeys));
+  s_mapNegPos = 0;
+  s_mapTxActive = false;
+  s_mapPendCount = 0;
+  if (bumpEpoch) {
+    s_mapEpoch++;
+    if (s_mapEpoch == 0) s_mapEpoch = 1;
+  }
+}
+
+static bool st7701s3MapEnsureLoaded()
+{
+  if (s_mapLoaded) {
+    if (!sdMounted()) {
+      s_mapLoaded = false;
+      st7701s3MapClearCache(true);
+      return false;
+    }
+    return true;
+  }
+  if (!sdMounted()) return false;
+
+  uint32_t nowMs = timersGetMsTick();
+  if (s_mapLastProbeMs != 0 && (uint32_t)(nowMs - s_mapLastProbeMs) < 2000u) {
+    return false;
+  }
+  s_mapLastProbeMs = nowMs;
+
+  DIR dir;
+  if (f_opendir(&dir, "/MAPS") != FR_OK) {
+    return false;
+  }
+
+  FILINFO fno;
+  bool found = false;
+  while (f_readdir(&dir, &fno) == FR_OK && fno.fname[0] != '\0') {
+    if (fno.fattrib & AM_DIR) continue;
+    if (fno.fname[0] == '.') continue;
+    if (!st7701s3MapEndsWithMpack(fno.fname)) continue;
+
+    char fullPath[64];
+    size_t fnLen = strlen(fno.fname);
+    if (6 + fnLen >= sizeof(fullPath)) continue;
+    memcpy(fullPath, "/MAPS/", 6);
+    memcpy(fullPath + 6, fno.fname, fnLen + 1);
+
+    FIL f;
+    if (f_open(&f, fullPath, FA_OPEN_EXISTING | FA_READ) != FR_OK) continue;
+    X9MpHeader hdr;
+    UINT br = 0;
+    bool ok = (f_read(&f, &hdr, sizeof(hdr), &br) == FR_OK && br == sizeof(hdr) &&
+               hdr.magic[0] == 'X' && hdr.magic[1] == '9' &&
+               hdr.magic[2] == 'M' && hdr.magic[3] == 'P' &&
+               hdr.version == 1 && hdr.layer_count >= 1 && hdr.layer_count <= 4 &&
+               hdr.tile_count > 0 && hdr.index_offset >= sizeof(hdr));
+    f_close(&f);
+    if (ok) {
+      memcpy(s_mapPath, fullPath, sizeof(s_mapPath));
+      s_mapHdr = hdr;
+      s_mapLoaded = true;
+      st7701s3MapClearCache(true);
+      found = true;
+      break;
+    }
+  }
+  f_closedir(&dir);
+  return found;
+}
+
+static void st7701s3Wgs84ToGcj02(double lat, double lon, double & outLat, double & outLon)
+{
+  if (lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271) {
+    outLat = lat;
+    outLon = lon;
+    return;
+  }
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kA  = 6378245.0;
+  constexpr double kEE = 0.00669342162296594323;
+  double x = lon - 105.0;
+  double y = lat - 35.0;
+  double dLat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(fabs(x));
+  dLat += (20.0 * sin(6.0 * x * kPi) + 20.0 * sin(2.0 * x * kPi)) * 2.0 / 3.0;
+  dLat += (20.0 * sin(y * kPi) + 40.0 * sin(y / 3.0 * kPi)) * 2.0 / 3.0;
+  dLat += (160.0 * sin(y / 12.0 * kPi) + 320.0 * sin(y * kPi / 30.0)) * 2.0 / 3.0;
+
+  double dLon = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(fabs(x));
+  dLon += (20.0 * sin(6.0 * x * kPi) + 20.0 * sin(2.0 * x * kPi)) * 2.0 / 3.0;
+  dLon += (20.0 * sin(x * kPi) + 40.0 * sin(x / 3.0 * kPi)) * 2.0 / 3.0;
+  dLon += (150.0 * sin(x / 12.0 * kPi) + 300.0 * sin(x / 30.0 * kPi)) * 2.0 / 3.0;
+
+  double radLat = lat * (kPi / 180.0);
+  double magic = sin(radLat);
+  magic = 1.0 - kEE * magic * magic;
+  double sqrtMagic = sqrt(magic);
+  dLat = (dLat * 180.0) / ((kA * (1.0 - kEE)) / (magic * sqrtMagic) * kPi);
+  dLon = (dLon * 180.0) / (kA / sqrtMagic * cos(radLat) * kPi);
+  outLat = lat + dLat;
+  outLon = lon + dLon;
+}
+
+static void st7701s3LatLonToWorldPx(double lat, double lon, uint8_t z, int32_t & wx, int32_t & wy)
+{
+  constexpr double kPi = 3.14159265358979323846;
+  if (lat > 85.05112878) lat = 85.05112878;
+  if (lat < -85.05112878) lat = -85.05112878;
+  double scale = 256.0 * (double)(1UL << z);
+  double fx = (lon + 180.0) / 360.0 * scale;
+  double sinLat = sin(lat * (kPi / 180.0));
+  double fy = (0.5 - log((1.0 + sinLat) / (1.0 - sinLat)) / (4.0 * kPi)) * scale;
+  wx = (int32_t)floor(fx + 0.5);
+  wy = (int32_t)floor(fy + 0.5);
+}
+
+static int st7701s3MapFindSlot(uint8_t layer, uint8_t z, uint32_t tx, uint32_t ty)
+{
+  for (int i = 0; i < X9S3_MAP_SLOTS; i++) {
+    if (s_mapSlots[i].valid &&
+        s_mapSlots[i].layer == layer && s_mapSlots[i].zoom == z &&
+        s_mapSlots[i].tx == tx && s_mapSlots[i].ty == ty) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+static bool st7701s3MapIsNeg(uint64_t key)
+{
+  for (int i = 0; i < X9S3_MAP_NEG_MAX; i++) {
+    if (s_mapNegKeys[i] == key) return true;
+  }
+  return false;
+}
+
+static void st7701s3MapAddNeg(uint64_t key)
+{
+  s_mapNegKeys[s_mapNegPos] = key;
+  s_mapNegPos = (uint8_t)((s_mapNegPos + 1) % X9S3_MAP_NEG_MAX);
+}
+
+static bool st7701s3MapLookupTile(FIL & f, uint64_t targetKey, uint32_t & outOff, uint32_t & outLen)
+{
+  uint32_t lo = 0;
+  uint32_t hi = s_mapHdr.tile_count;
+  while (lo < hi) {
+    uint32_t mid = lo + ((hi - lo) >> 1);
+    uint32_t fpos = s_mapHdr.index_offset + mid * (uint32_t)sizeof(X9MpIndexEntry);
+    if (f_lseek(&f, fpos) != FR_OK) return false;
+    X9MpIndexEntry ent;
+    UINT br = 0;
+    if (f_read(&f, &ent, sizeof(ent), &br) != FR_OK || br != sizeof(ent)) return false;
+    if (ent.key == targetKey) {
+      outOff = ent.offset;
+      outLen = ent.length;
+      return true;
+    }
+    if (ent.key < targetKey) lo = mid + 1;
+    else hi = mid;
+  }
+  return false;
+}
+
+static uint8_t st7701s3MapPickLruSlot()
+{
+  for (int i = 0; i < X9S3_MAP_SLOTS; i++) {
+    if (!s_mapSlots[i].valid) return (uint8_t)i;
+  }
+  int best = 0;
+  uint32_t bestUse = 0xFFFFFFFFu;
+  // 优先淘汰非当前视口可见的槽位，避免正在看的瓦片被互相挤掉
+  bool foundOffscreen = false;
+  for (int i = 0; i < X9S3_MAP_SLOTS; i++) {
+    bool vis = (s_mapSlots[i].layer == s_mapCurLayer && s_mapSlots[i].zoom == s_mapCurZoom &&
+                (int32_t)s_mapSlots[i].tx >= s_mapVisTx0 && (int32_t)s_mapSlots[i].tx <= s_mapVisTx1 &&
+                (int32_t)s_mapSlots[i].ty >= s_mapVisTy0 && (int32_t)s_mapSlots[i].ty <= s_mapVisTy1);
+    if (!vis) {
+      if (!foundOffscreen || s_mapSlots[i].lastUse < bestUse) {
+        foundOffscreen = true;
+        bestUse = s_mapSlots[i].lastUse;
+        best = i;
+      }
+    } else if (!foundOffscreen && s_mapSlots[i].lastUse < bestUse) {
+      bestUse = s_mapSlots[i].lastUse;
+      best = i;
+    }
+  }
+  return (uint8_t)best;
+}
+
+void st7701s3QueueMapView(int16_t x, int16_t y, int16_t w, int16_t h,
+                          double lat, double lon, uint8_t zoom, uint8_t layer,
+                          uint8_t flags, bool forceResync,
+                          uint8_t * outZoom, uint8_t * outLayer,
+                          uint8_t * outCached, uint8_t * outTotal)
+{
+  bool loaded = st7701s3MapEnsureLoaded();
+  if (forceResync) {
+    st7701s3MapClearCache(true);
+  }
+
+  uint8_t effLayer = layer;
+  uint8_t effZoom  = zoom;
+  uint8_t crs = 0;
+  if (loaded) {
+    if (effLayer >= s_mapHdr.layer_count) effLayer = 0;
+    X9MpLayerEntry lm = s_mapHdr.layers[effLayer];
+    if (effZoom < lm.z_min) effZoom = lm.z_min;
+    if (effZoom > lm.z_max) effZoom = lm.z_max;
+    crs = lm.crs;
+  } else {
+    if (effZoom > 20) effZoom = 20;
+  }
+
+  double mLat = lat, mLon = lon;
+  if (crs == 1) {
+    st7701s3Wgs84ToGcj02(lat, lon, mLat, mLon);
+  }
+
+  int32_t cxPx = 0, cyPx = 0;
+  st7701s3LatLonToWorldPx(mLat, mLon, effZoom, cxPx, cyPx);
+
+  // 发送 X9S3_REC_MAP_VIEW (22 B)
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_map_view_t));
+  if (x9s3PayloadLen + recBytes <= X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
+    x9s3_map_view_t mv;
+    mv.x        = x;
+    mv.y        = y;
+    mv.w        = w;
+    mv.h        = h;
+    mv.cx_px    = cxPx;
+    mv.cy_px    = cyPx;
+    mv.layer    = effLayer;
+    mv.zoom     = effZoom;
+    mv.flags    = flags;
+    mv.epoch    = s_mapEpoch;
+    mv.reserved = 0;
+    uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+    dst[0] = X9S3_REC_MAP_VIEW;
+    dst[1] = (uint8_t)sizeof(mv);
+    memcpy(dst + 2, &mv, sizeof(mv));
+    x9s3PayloadLen += recBytes;
+  }
+
+  uint8_t cachedVis = 0, totalVis = 0;
+  s_mapPendCount = 0;
+  s_mapViewThisFrame = loaded;
+  s_mapCurLayer = effLayer;
+  s_mapCurZoom  = effZoom;
+
+  if (loaded && w > 0 && h > 0) {
+    int32_t wx0 = cxPx - (w / 2);
+    int32_t wy0 = cyPx - (h / 2);
+    int32_t wx1 = wx0 + w - 1;
+    int32_t wy1 = wy0 + h - 1;
+    int32_t tx0 = (wx0 >= 0) ? (wx0 >> 8) : 0;
+    int32_t ty0 = (wy0 >= 0) ? (wy0 >> 8) : 0;
+    int32_t tx1 = (wx1 >= 0) ? (wx1 >> 8) : 0;
+    int32_t ty1 = (wy1 >= 0) ? (wy1 >> 8) : 0;
+    int32_t maxT = (int32_t)((1UL << effZoom) - 1UL);
+    if (tx1 > maxT) tx1 = maxT;
+    if (ty1 > maxT) ty1 = maxT;
+
+    s_mapVisTx0 = tx0; s_mapVisTx1 = tx1;
+    s_mapVisTy0 = ty0; s_mapVisTy1 = ty1;
+
+    // 若用户缩放/切图层/大幅平移使正在传输的旧瓦片不再可见，立即中止以加速新视口首屏
+    if (s_mapTxActive &&
+        (s_mapTxLayer != effLayer || s_mapTxZoom != effZoom ||
+         (int32_t)s_mapTxX < tx0 || (int32_t)s_mapTxX > tx1 ||
+         (int32_t)s_mapTxY < ty0 || (int32_t)s_mapTxY > ty1)) {
+      s_mapTxActive = false;
+    }
+
+    s_mapTick++;
+    for (int32_t ty = ty0; ty <= ty1; ty++) {
+      for (int32_t tx = tx0; tx <= tx1; tx++) {
+        totalVis++;
+        int sl = st7701s3MapFindSlot(effLayer, effZoom, (uint32_t)tx, (uint32_t)ty);
+        if (sl >= 0) {
+          s_mapSlots[sl].lastUse = s_mapTick;
+          cachedVis++;
+        } else if (s_mapPendCount < X9S3_MAP_PEND_MAX) {
+          uint64_t key = st7701s3MapKey(effLayer, effZoom, (uint32_t)tx, (uint32_t)ty);
+          if (!st7701s3MapIsNeg(key)) {
+            int32_t tcx = tx * 256 + 128 - cxPx;
+            int32_t tcy = ty * 256 + 128 - cyPx;
+            uint32_t d2 = (uint32_t)(tcx * tcx + tcy * tcy);
+            X9S3MapReq req = { effLayer, effZoom, (uint32_t)tx, (uint32_t)ty, d2 };
+            // 按距视口中心从近到远插入排序，让飞机脚下的中心瓦片最先弹出
+            uint8_t pos = s_mapPendCount++;
+            while (pos > 0 && s_mapPend[pos - 1].dist2 > d2) {
+              s_mapPend[pos] = s_mapPend[pos - 1];
+              pos--;
+            }
+            s_mapPend[pos] = req;
+          }
+        }
+      }
+    }
+  }
+
+  if (outZoom)   *outZoom   = effZoom;
+  if (outLayer)  *outLayer  = effLayer;
+  if (outCached) *outCached = cachedVis;
+  if (outTotal)  *outTotal  = totalVis;
+}
+
+bool st7701s3GetMapInfo(uint8_t layerIdx, uint8_t * layerCount, uint8_t * zMin, uint8_t * zMax,
+                        double * centerLat, double * centerLon,
+                        char layerNameOut[13], uint8_t * layerCrs)
+{
+  bool loaded = st7701s3MapEnsureLoaded();
+  if (!loaded) {
+    if (layerCount) *layerCount = 0;
+    if (zMin) *zMin = 0;
+    if (zMax) *zMax = 0;
+    if (centerLat) *centerLat = 0.0;
+    if (centerLon) *centerLon = 0.0;
+    if (layerNameOut) layerNameOut[0] = '\0';
+    if (layerCrs) *layerCrs = 0;
+    return false;
+  }
+  uint8_t li = (layerIdx < s_mapHdr.layer_count) ? layerIdx : 0;
+  X9MpLayerEntry lm = s_mapHdr.layers[li];
+  if (layerCount) *layerCount = s_mapHdr.layer_count;
+  if (zMin) *zMin = lm.z_min;
+  if (zMax) *zMax = lm.z_max;
+  if (centerLat) *centerLat = (double)s_mapHdr.center_lat_e7 * 1e-7;
+  if (centerLon) *centerLon = (double)s_mapHdr.center_lon_e7 * 1e-7;
+  if (layerNameOut) {
+    memcpy(layerNameOut, lm.name, 12);
+    layerNameOut[12] = '\0';
+  }
+  if (layerCrs) *layerCrs = lm.crs;
+  return true;
+}
+
+// 每帧利用剩余 payload 空间后台推送最多 10 个 240B 瓦片分片 (~2.4 KB/帧)，零阻塞 UI
+static void st7701s3PumpMapSync()
+{
+  if (!s_mapViewThisFrame || !s_mapLoaded || s_imgSyncActive || !sdMounted()) {
+    s_mapViewThisFrame = false;
+    return;
+  }
+  s_mapViewThisFrame = false;
+
+  // 预留尾部给 THEME (3B) + BACKLIGHT (3B) + 余量
+  const uint16_t kMaxPayload = (uint16_t)(X9S3_MAX_PAYLOAD - 16);
+  if (x9s3PayloadLen + 260 > kMaxPayload) return;
+
+  FIL f;
+  if (f_open(&f, s_mapPath, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
+    s_mapLoaded = false;
+    s_mapTxActive = false;
+    return;
+  }
+
+  // 若当前空闲，从待推送队列取最近的一张未缓存瓦片启动传输
+  while (!s_mapTxActive && s_mapPendCount > 0) {
+    X9S3MapReq req = s_mapPend[0];
+    for (uint8_t i = 1; i < s_mapPendCount; i++) s_mapPend[i - 1] = s_mapPend[i];
+    s_mapPendCount--;
+
+    if (st7701s3MapFindSlot(req.layer, req.zoom, req.tx, req.ty) >= 0) continue;
+
+    uint64_t key = st7701s3MapKey(req.layer, req.zoom, req.tx, req.ty);
+    uint32_t fOff = 0, fLen = 0;
+    if (!st7701s3MapLookupTile(f, key, fOff, fLen) ||
+        fLen == 0 || fLen > X9S3_MAP_MAX_JPEG) {
+      st7701s3MapAddNeg(key);
+      continue;
+    }
+
+    // 快速计算该 JPEG 瓦片的 IEEE CRC32（512 B 栈缓冲，~1 ms）
+    if (f_lseek(&f, fOff) != FR_OK) break;
+    uint32_t crc = 0;
+    uint32_t rem = fLen;
+    uint8_t cbuf[512];
+    bool readOk = true;
+    while (rem > 0) {
+      UINT want = (rem > sizeof(cbuf)) ? (UINT)sizeof(cbuf) : (UINT)rem;
+      UINT br = 0;
+      if (f_read(&f, cbuf, want, &br) != FR_OK || br != want) {
+        readOk = false;
+        break;
+      }
+      crc = st7701s3Crc32Step(crc, cbuf, br);
+      rem -= br;
+    }
+    if (!readOk) break;
+
+    uint8_t slot = st7701s3MapPickLruSlot();
+    s_mapSlots[slot].valid = false; // 即将覆盖该槽，先标记失效防止并发命中
+    s_mapTxActive  = true;
+    s_mapTxSlot    = slot;
+    s_mapTxLayer   = req.layer;
+    s_mapTxZoom    = req.zoom;
+    s_mapTxX       = req.tx;
+    s_mapTxY       = req.ty;
+    s_mapTxFileOff = fOff;
+    s_mapTxLen     = (uint16_t)fLen;
+    s_mapTxOffset  = 0;
+    s_mapTxCrc     = crc;
+
+    const uint16_t beginRec = (uint16_t)(2 + sizeof(x9s3_map_tile_begin_t));
+    if (x9s3PayloadLen + beginRec <= kMaxPayload) {
+      x9s3_map_tile_begin_t mb;
+      mb.slot       = slot;
+      mb.layer      = req.layer;
+      mb.zoom       = req.zoom;
+      mb.epoch      = s_mapEpoch;
+      mb.tx         = req.tx;
+      mb.ty         = req.ty;
+      mb.jpeg_bytes = (uint16_t)fLen;
+      mb.crc32      = crc;
+      uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+      dst[0] = X9S3_REC_MAP_TILE_BEGIN;
+      dst[1] = (uint8_t)sizeof(mb);
+      memcpy(dst + 2, &mb, sizeof(mb));
+      x9s3PayloadLen += beginRec;
+    }
+    break;
+  }
+
+  // 每帧推送最多 10 个 240B 分片 (~2.4 KB/帧)
+  int chunksSent = 0;
+  while (s_mapTxActive && s_mapTxOffset < s_mapTxLen && chunksSent < 10) {
+    uint16_t rem = (uint16_t)(s_mapTxLen - s_mapTxOffset);
+    uint16_t cLen = (rem > 240u) ? 240u : rem;
+    uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_map_tile_chunk_t) + cLen);
+    if (x9s3PayloadLen + recBytes > kMaxPayload) break;
+
+    if (f_lseek(&f, s_mapTxFileOff + (uint32_t)s_mapTxOffset) != FR_OK) {
+      s_mapTxActive = false;
+      break;
+    }
+    uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+    UINT br = 0;
+    if (f_read(&f, dst + 2 + sizeof(x9s3_map_tile_chunk_t), cLen, &br) != FR_OK || br != cLen) {
+      s_mapTxActive = false;
+      break;
+    }
+    x9s3_map_tile_chunk_t mc;
+    mc.slot     = s_mapTxSlot;
+    mc.reserved = 0;
+    mc.offset   = s_mapTxOffset;
+    dst[0] = X9S3_REC_MAP_TILE_CHUNK;
+    dst[1] = (uint8_t)(sizeof(mc) + cLen);
+    memcpy(dst + 2, &mc, sizeof(mc));
+    x9s3PayloadLen += recBytes;
+    s_mapTxOffset  += cLen;
+    chunksSent++;
+  }
+
+  // 传完最后一片则发 END 并更新确定性影子 LRU 表
+  if (s_mapTxActive && s_mapTxOffset >= s_mapTxLen) {
+    const uint16_t endRec = (uint16_t)(2 + sizeof(x9s3_map_tile_end_t));
+    if (x9s3PayloadLen + endRec <= kMaxPayload) {
+      x9s3_map_tile_end_t me;
+      me.slot     = s_mapTxSlot;
+      me.reserved = 0;
+      me.crc32    = s_mapTxCrc;
+      uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+      dst[0] = X9S3_REC_MAP_TILE_END;
+      dst[1] = (uint8_t)sizeof(me);
+      memcpy(dst + 2, &me, sizeof(me));
+      x9s3PayloadLen += endRec;
+
+      X9S3MapSlot & sl = s_mapSlots[s_mapTxSlot];
+      sl.valid   = true;
+      sl.layer   = s_mapTxLayer;
+      sl.zoom    = s_mapTxZoom;
+      sl.tx      = s_mapTxX;
+      sl.ty      = s_mapTxY;
+      sl.lastUse = ++s_mapTick;
+      s_mapTxActive = false;
+    }
+  }
+
+  f_close(&f);
+}
 {
   if (w <= 0 || h <= 0) {
     return;
@@ -1687,6 +2280,7 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
 
 static void st7701s3SendPacket()
 {
+  st7701s3PumpMapSync();
   if (x9s3PayloadLen + 3 <= X9S3_MAX_PAYLOAD) {
     uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
     dst[0] = X9S3_REC_THEME;

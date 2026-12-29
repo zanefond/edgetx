@@ -64,7 +64,19 @@ enum x9s3_rec_type {
     X9S3_REC_UI_MAIN_EXT   = 0x14, // x9s3_ui_main_ext_t：主界面子视图（摇杆/开关/旋钮/逻辑开关）
     X9S3_REC_UI_CHANNELS   = 0x15, // x9s3_ui_channels_t：通道查看 / 混控查看 16 通道实时数据
     X9S3_REC_HD_POLY       = 0x16, // x9s3_hd_poly_t + int16_t xy[count*2]：904x276 高清硬件折线图元
+    X9S3_REC_MAP_VIEW      = 0x17, // x9s3_map_view_t (22 B)：904x276 视口离线真彩瓦片底图合成（正北朝上）
+    X9S3_REC_MAP_TILE_BEGIN= 0x18, // x9s3_map_tile_begin_t (18 B)：开始流式推送 256x256 Baseline JPEG 瓦片至 PSRAM 槽
+    X9S3_REC_MAP_TILE_CHUNK= 0x19, // x9s3_map_tile_chunk_t (4 B) + uint8_t data[<=240]
+    X9S3_REC_MAP_TILE_END  = 0x1A, // x9s3_map_tile_end_t (6 B)：CRC32 校验并触发 ESP32 ROM tjpgd 解码落槽
 };
+
+#define X9S3_MAP_SLOTS         12
+#define X9S3_MAP_TILE_SIZE     256
+#define X9S3_MAP_MAX_JPEG      (32 * 1024)
+
+#define X9S3_MAP_F_DARK_GRID   0x01  // 缺失瓦片区采用深色底+网格（DarkBlue/Dark），否则浅色底（Default）
+#define X9S3_MAP_F_DIM_BG      0x02  // 预留：轻微压暗底图
+#define X9S3_MAP_F_BORDER      0x04  // 在地图视口四周绘 1px 主题边框
 
 #define X9S3_IMG_W             120
 #define X9S3_IMG_H             72
@@ -384,6 +396,44 @@ typedef struct __attribute__((packed)) {
     uint32_t crc32;           // 像素载荷 IEEE CRC32
     uint32_t data_bytes;      // 总像素字节数
 } x9s3_img_end_t;
+
+typedef struct __attribute__((packed)) {
+    int16_t  x;               // 视口左上角 X（904x276 HD 坐标系）
+    int16_t  y;               // 视口左上角 Y
+    int16_t  w;               // 视口宽
+    int16_t  h;               // 视口高
+    int32_t  cx_px;           // 地图中心 Web Mercator 世界像素 X (zoom 级别, 256px/tile)
+    int32_t  cy_px;           // 地图中心 Web Mercator 世界像素 Y
+    uint8_t  layer;           // 图层索引 (0..3)
+    uint8_t  zoom;            // 缩放级别 (0..20)
+    uint8_t  flags;           // X9S3_MAP_F_*
+    uint8_t  epoch;           // 重同步代次（递增时清空 ESP32 端旧槽）
+    uint16_t reserved;        // 预留填 0
+} x9s3_map_view_t;            // 22 bytes
+
+typedef struct __attribute__((packed)) {
+    uint8_t  slot;            // 目标 PSRAM 缓存槽 (0..X9S3_MAP_SLOTS-1)
+    uint8_t  layer;           // 图层索引 (0..3)
+    uint8_t  zoom;            // 缩放级别
+    uint8_t  epoch;           // 与 MAP_VIEW 一致的代次
+    uint32_t tx;              // 瓦片 X 编号
+    uint32_t ty;              // 瓦片 Y 编号
+    uint16_t jpeg_bytes;      // Baseline JPEG 总字节数 (1..32768)
+    uint32_t crc32;           // JPEG 载荷 IEEE CRC32
+} x9s3_map_tile_begin_t;      // 18 bytes
+
+typedef struct __attribute__((packed)) {
+    uint8_t  slot;            // 目标槽 (0..11)
+    uint8_t  reserved;
+    uint16_t offset;          // 字节偏移
+    // uint8_t data[rlen - 4];
+} x9s3_map_tile_chunk_t;      // 4 bytes header
+
+typedef struct __attribute__((packed)) {
+    uint8_t  slot;            // 目标槽 (0..11)
+    uint8_t  reserved;
+    uint32_t crc32;           // JPEG 载荷 IEEE CRC32
+} x9s3_map_tile_end_t;        // 6 bytes
 
 // X9FT (STHeiti Medium 28px) ASCII 0x20..0x7E 物理像素步进表（与 ESP32-S3 font.bin 严格一致）
 static inline uint8_t x9s3AsciiAdv28(uint8_t c)

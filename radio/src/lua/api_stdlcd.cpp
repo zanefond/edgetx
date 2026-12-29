@@ -906,6 +906,60 @@ static int luaLcdHdPolyline(lua_State *L)
   return 0;
 }
 
+static int luaLcdHdMapView(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  int16_t x     = (int16_t)luaL_checkinteger(L, 1);
+  int16_t y     = (int16_t)luaL_checkinteger(L, 2);
+  int16_t w     = (int16_t)luaL_checkinteger(L, 3);
+  int16_t h     = (int16_t)luaL_checkinteger(L, 4);
+  double lat    = (double)luaL_checknumber(L, 5);
+  double lon    = (double)luaL_checknumber(L, 6);
+  uint8_t zoom  = (uint8_t)hdClampInt(luaL_optinteger(L, 7, 15), 0, 20);
+  uint8_t layer = (uint8_t)hdClampInt(luaL_optinteger(L, 8, 0), 0, 3);
+  uint8_t flags = (uint8_t)(luaL_optinteger(L, 9, 0) & 0xFF);
+  bool resync   = lua_toboolean(L, 10) != 0;
+
+  uint8_t effZ = zoom, effL = layer, cached = 0, total = 0;
+  st7701s3QueueMapView(x, y, w, h, lat, lon, zoom, layer, flags, resync,
+                       &effZ, &effL, &cached, &total);
+  lua_pushinteger(L, effZ);
+  lua_pushinteger(L, effL);
+  lua_pushinteger(L, cached);
+  lua_pushinteger(L, total);
+  return 4;
+#else
+  (void)L;
+  return 0;
+#endif
+}
+
+static int luaLcdHdMapInfo(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  uint8_t layerIdx = (uint8_t)hdClampInt(luaL_optinteger(L, 1, 0), 0, 3);
+  uint8_t layerCnt = 0, zMin = 0, zMax = 0, layerCrs = 0;
+  double cLat = 0.0, cLon = 0.0;
+  char layerName[13] = {0};
+  bool loaded = st7701s3GetMapInfo(layerIdx, &layerCnt, &zMin, &zMax,
+                                   &cLat, &cLon, layerName, &layerCrs);
+  lua_pushboolean(L, loaded ? 1 : 0);
+  lua_pushinteger(L, layerCnt);
+  lua_pushinteger(L, zMin);
+  lua_pushinteger(L, zMax);
+  lua_pushnumber(L, (lua_Number)cLat);
+  lua_pushnumber(L, (lua_Number)cLon);
+  lua_pushstring(L, layerName);
+  lua_pushinteger(L, layerCrs);
+  return 8;
+#else
+  (void)L;
+  lua_pushboolean(L, 0);
+  return 1;
+#endif
+}
+
 extern "C" {
 LROT_BEGIN(lcdlib, NULL, 0)
   LROT_FUNCENTRY( refresh, luaLcdRefresh )
@@ -942,6 +996,8 @@ LROT_BEGIN(lcdlib, NULL, 0)
   LROT_FUNCENTRY( hdHorizon, luaLcdHdHorizon )
   LROT_FUNCENTRY( hdText, luaLcdHdText )
   LROT_FUNCENTRY( hdPolyline, luaLcdHdPolyline )
+  LROT_FUNCENTRY( hdMapView, luaLcdHdMapView )
+  LROT_FUNCENTRY( hdMapInfo, luaLcdHdMapInfo )
 LROT_END(lcdlib, NULL, 0)
 
 LROT_BEGIN(bitmaplib, NULL, 0)
