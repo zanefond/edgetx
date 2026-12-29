@@ -446,8 +446,169 @@ void menuMainViewChannelsMonitor(event_t event)
   return menuChannelsView(event);
 }
 
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+static const char * const kStrEditHome =
+#if defined(TRANSLATIONS_CN)
+    "编辑首页";
+#else
+    "Edit Home";
+#endif
+
+void menuMainViewHomeEdit(event_t event)
+{
+  uint8_t layout = 0, flags = 0, zones[4] = {0};
+  st7701s3GetHomeCfg(layout, flags, zones);
+
+  enum {
+    ITEM_HE_LAYOUT = 0,
+    ITEM_HE_ZONE1,
+    ITEM_HE_ZONE2,
+    ITEM_HE_ZONE3,
+    ITEM_HE_ZONE4,
+    ITEM_HE_TRIMS,
+    ITEM_HE_FM,
+    ITEM_HE_TOP_VOLT,
+    ITEM_HE_RESET,
+    ITEM_HE_MAX
+  };
+
+#if defined(TRANSLATIONS_CN)
+  static const char * const kTitle = "首页布局";
+  static const char * const kLayouts[X9S3_HOME_LAY_COUNT] = {
+    "三栏 1x3", "左大右双 1+2", "左双右大 2+1", "四格 2x2"
+  };
+  static const char * const kWidgets[X9S3_HW_COUNT] = {
+    "空", "模型图", "计时器 1", "计时器 2", "双计时器", "通道输出",
+    "油门监控", "接收电压", "信号强度", "高度计", "遥控电压", "遥测双显"
+  };
+  static const char * const kLblLayout  = "布局模板";
+  static const char * const kLblZone[4] = { "区域 1", "区域 2", "区域 3", "区域 4" };
+  static const char * const kLblTrims   = "微调滑块";
+  static const char * const kLblFm      = "底部飞行模式";
+  static const char * const kLblVolt    = "顶栏电压";
+  static const char * const kLblReset   = "恢复默认布局";
+  static const char * const kBtnReset   = "[重置]";
+#else
+  static const char * const kTitle = "Home Layout";
+  static const char * const kLayouts[X9S3_HOME_LAY_COUNT] = {
+    "3 Col 1x3", "Left 1+2", "Right 2+1", "Grid 2x2"
+  };
+  static const char * const kWidgets[X9S3_HW_COUNT] = {
+    "Empty", "ModelBmp", "Timer 1", "Timer 2", "Timers", "Outputs",
+    "Throttle", "RxBt", "RSSI", "Altitude", "TxBatt", "RxBt+Alt"
+  };
+  static const char * const kLblLayout  = "Layout";
+  static const char * const kLblZone[4] = { "Zone 1", "Zone 2", "Zone 3", "Zone 4" };
+  static const char * const kLblTrims   = "Trims";
+  static const char * const kLblFm      = "Flight Mode";
+  static const char * const kLblVolt    = "Top Voltage";
+  static const char * const kLblReset   = "Reset Default";
+  static const char * const kBtnReset   = "[Reset]";
+#endif
+
+  SUBMENU(kTitle, ITEM_HE_MAX, {
+    0, 0, 0, 0,
+    (layout == X9S3_HOME_LAY_2X2) ? (uint8_t)0 : HIDDEN_ROW,
+    0, 0, 0, 0
+  });
+
+  const coord_t col2 = LCD_W - 10 * FW - MENUS_SCROLLBAR_WIDTH;
+  bool changed = false;
+
+  for (uint8_t i = 0; i < NUM_BODY_LINES; i++) {
+    coord_t y = MENU_HEADER_HEIGHT + 1 + i * FH;
+    int k = i + menuVerticalOffset;
+    for (int j = 0; j <= k && j < ITEM_HE_MAX; j++) {
+      if (mstate_tab[j] == HIDDEN_ROW) {
+        if (++k >= ITEM_HE_MAX) break;
+      }
+    }
+    if (k >= ITEM_HE_MAX) break;
+
+    LcdFlags blink = (s_editMode > 0) ? (BLINK | INVERS) : INVERS;
+    LcdFlags attr  = (menuVerticalPosition == k) ? blink : 0;
+
+    switch (k) {
+      case ITEM_HE_LAYOUT:
+        lcdDrawTextAlignedLeft(y, kLblLayout);
+        lcdDrawText(col2, y, kLayouts[layout < X9S3_HOME_LAY_COUNT ? layout : 0], attr);
+        if (attr) {
+          uint8_t nxt = (uint8_t)checkIncDec(event, layout, 0, X9S3_HOME_LAY_COUNT - 1, NO_INCDEC_MARKS);
+          if (nxt != layout) { layout = nxt; changed = true; }
+        }
+        break;
+
+      case ITEM_HE_ZONE1:
+      case ITEM_HE_ZONE2:
+      case ITEM_HE_ZONE3:
+      case ITEM_HE_ZONE4: {
+        uint8_t zi = (uint8_t)(k - ITEM_HE_ZONE1);
+        lcdDrawTextAlignedLeft(y, kLblZone[zi]);
+        uint8_t w = zones[zi] < X9S3_HW_COUNT ? zones[zi] : 0;
+        lcdDrawText(col2, y, kWidgets[w], attr);
+        if (attr) {
+          uint8_t nxt = (uint8_t)checkIncDec(event, w, 0, X9S3_HW_COUNT - 1, NO_INCDEC_MARKS);
+          if (nxt != w) { zones[zi] = nxt; changed = true; }
+        }
+        break;
+      }
+
+      case ITEM_HE_TRIMS: {
+        uint8_t v = (flags & X9S3_HOME_F_TRIMS) ? 1 : 0;
+        uint8_t nv = editCheckBox(v, col2, y, kLblTrims, attr, event);
+        if (nv != v) {
+          if (nv) flags |= X9S3_HOME_F_TRIMS; else flags &= (uint8_t)~X9S3_HOME_F_TRIMS;
+          changed = true;
+        }
+        break;
+      }
+
+      case ITEM_HE_FM: {
+        uint8_t v = (flags & X9S3_HOME_F_FM) ? 1 : 0;
+        uint8_t nv = editCheckBox(v, col2, y, kLblFm, attr, event);
+        if (nv != v) {
+          if (nv) flags |= X9S3_HOME_F_FM; else flags &= (uint8_t)~X9S3_HOME_F_FM;
+          changed = true;
+        }
+        break;
+      }
+
+      case ITEM_HE_TOP_VOLT: {
+        uint8_t v = (flags & X9S3_HOME_F_TOP_VOLT) ? 1 : 0;
+        uint8_t nv = editCheckBox(v, col2, y, kLblVolt, attr, event);
+        if (nv != v) {
+          if (nv) flags |= X9S3_HOME_F_TOP_VOLT; else flags &= (uint8_t)~X9S3_HOME_F_TOP_VOLT;
+          changed = true;
+        }
+        break;
+      }
+
+      case ITEM_HE_RESET:
+        lcdDrawTextAlignedLeft(y, kLblReset);
+        lcdDrawText(col2, y, kBtnReset, attr);
+        if (attr && event == EVT_KEY_BREAK(KEY_ENTER)) {
+          s_editMode = 0;
+          st7701s3ResetHomeCfg();
+          AUDIO_KEY_PRESS();
+        }
+        break;
+    }
+  }
+
+  if (changed) {
+    st7701s3SetHomeCfg(layout, flags, zones, -1, true);
+  }
+}
+#endif
+
 void onMainViewMenu(const char * result)
 {
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (result == kStrEditHome) {
+    pushMenu(menuMainViewHomeEdit);
+    return;
+  }
+#endif
   if (result == STR_RESET_TIMER1) {
     timerReset(0);
   }
@@ -528,6 +689,9 @@ void menuMainView(event_t event)
       if (modelHasNotes()) {
         POPUP_MENU_ADD_ITEM(STR_VIEW_NOTES);
       }
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+      POPUP_MENU_ADD_ITEM(kStrEditHome);
+#endif
       POPUP_MENU_START(onMainViewMenu, 3, STR_RESET_SUBMENU, STR_STATISTICS, STR_ABOUT_US);
       break;
 

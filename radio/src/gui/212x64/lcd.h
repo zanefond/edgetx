@@ -67,6 +67,9 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
 void st7701s3NotifyModelBitmap(const char * bitmapName);
 const char * st7701s3GetCnModelName(uint8_t modelId, const char * asciiName);
 uint8_t st7701s3GetThemeId();
+void st7701s3GetHomeCfg(uint8_t & layout, uint8_t & flags, uint8_t zones[4]);
+void st7701s3SetHomeCfg(uint8_t layout, uint8_t flags, const uint8_t zones[4], int8_t editFocus, bool saveSd);
+void st7701s3ResetHomeCfg();
 #endif
 
 void drawMainControlLabel(coord_t x, coord_t y, uint8_t idx, LcdFlags att=0);

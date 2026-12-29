@@ -24,6 +24,9 @@
 #include "menus_common.h"
 
 void menuMainViewChannelsMonitor(event_t event);
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+void menuMainViewHomeEdit(event_t event);
+#endif
 
 #if defined(DEBUG_TRACE_BUFFER)
 void menuTraceBuffer(event_t event);

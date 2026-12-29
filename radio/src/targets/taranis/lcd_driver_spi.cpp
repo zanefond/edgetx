@@ -1880,7 +1880,7 @@ static uint8_t st7701s3ClassifyScreen(uint8_t & tabIndex, uint8_t & tabCount, ui
   if (h == menuModelSensor) {
     return X9S3_SCR_MODEL_MENU;
   }
-  if (h == menuTextView || h == menuAboutView) {
+  if (h == menuTextView || h == menuAboutView || h == menuMainViewHomeEdit) {
     return X9S3_SCR_RADIO_MENU;
   }
 
@@ -2231,6 +2231,98 @@ static void st7701s3QueueChannelsData()
   x9s3PayloadLen += recBytes;
 }
 
+static x9s3_home_cfg_t s_homeCfg;
+static bool s_homeCfgInit = false;
+static bool s_homeCfgLoadedSd = false;
+
+static void st7701s3InitHomeCfgDefault()
+{
+  memset(&s_homeCfg, 0, sizeof(s_homeCfg));
+  s_homeCfg.version    = X9S3_HOME_CFG_VER;
+  s_homeCfg.layout     = X9S3_HOME_LAY_1X3;
+  s_homeCfg.flags      = X9S3_HOME_F_TRIMS | X9S3_HOME_F_FM | X9S3_HOME_F_TOP_VOLT;
+  s_homeCfg.zones[0]   = X9S3_HW_MODEL_BMP;
+  s_homeCfg.zones[1]   = X9S3_HW_TIMER1;
+  s_homeCfg.zones[2]   = X9S3_HW_OUTPUTS;
+  s_homeCfg.zones[3]   = X9S3_HW_TELEM2;
+  s_homeCfg.edit_focus = -1;
+  s_homeCfgInit = true;
+}
+
+static void st7701s3EnsureHomeCfg()
+{
+  if (!s_homeCfgInit) {
+    st7701s3InitHomeCfgDefault();
+  }
+  if (!s_homeCfgLoadedSd && sdMounted()) {
+    s_homeCfgLoadedSd = true;
+    FIL f;
+    if (f_open(&f, "/RADIO/home_cfg.bin", FA_READ) == FR_OK) {
+      x9s3_home_cfg_t tmp;
+      UINT br = 0;
+      if (f_read(&f, &tmp, sizeof(tmp), &br) == FR_OK && br == sizeof(tmp) &&
+          tmp.version == X9S3_HOME_CFG_VER && tmp.layout < X9S3_HOME_LAY_COUNT) {
+        for (int i = 0; i < 4; ++i) {
+          if (tmp.zones[i] >= X9S3_HW_COUNT) tmp.zones[i] = X9S3_HW_NONE;
+        }
+        tmp.edit_focus = -1;
+        s_homeCfg = tmp;
+      }
+      f_close(&f);
+    }
+  }
+}
+
+void st7701s3GetHomeCfg(uint8_t & layout, uint8_t & flags, uint8_t zones[4])
+{
+  st7701s3EnsureHomeCfg();
+  layout = s_homeCfg.layout;
+  flags  = s_homeCfg.flags;
+  memcpy(zones, s_homeCfg.zones, 4);
+}
+
+void st7701s3SetHomeCfg(uint8_t layout, uint8_t flags, const uint8_t zones[4], int8_t editFocus, bool saveSd)
+{
+  st7701s3EnsureHomeCfg();
+  s_homeCfg.version    = X9S3_HOME_CFG_VER;
+  s_homeCfg.layout     = (layout < X9S3_HOME_LAY_COUNT) ? layout : X9S3_HOME_LAY_1X3;
+  s_homeCfg.flags      = flags;
+  for (int i = 0; i < 4; ++i) {
+    s_homeCfg.zones[i] = (zones[i] < X9S3_HW_COUNT) ? zones[i] : X9S3_HW_NONE;
+  }
+  s_homeCfg.edit_focus = editFocus;
+  if (saveSd && sdMounted()) {
+    x9s3_home_cfg_t disk = s_homeCfg;
+    disk.edit_focus = -1;
+    FIL f;
+    if (f_open(&f, "/RADIO/home_cfg.bin", FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) {
+      UINT bw = 0;
+      f_write(&f, &disk, sizeof(disk), &bw);
+      f_close(&f);
+    }
+  }
+}
+
+void st7701s3ResetHomeCfg()
+{
+  st7701s3InitHomeCfgDefault();
+  st7701s3SetHomeCfg(s_homeCfg.layout, s_homeCfg.flags, s_homeCfg.zones, -1, true);
+}
+
+static void st7701s3QueueHomeCfg()
+{
+  st7701s3EnsureHomeCfg();
+  const uint16_t recBytes = (uint16_t)(2 + sizeof(x9s3_home_cfg_t));
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - 6) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_HOME_CFG;
+  dst[1] = (uint8_t)sizeof(x9s3_home_cfg_t);
+  memcpy(dst + 2, &s_homeCfg, sizeof(x9s3_home_cfg_t));
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
                          uint8_t popupOffset, uint8_t extraFlags)
 {
@@ -2297,6 +2389,7 @@ void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount
   if (scrId == X9S3_SCR_MAIN) {
     st7701s3QueueMainData();
     st7701s3QueueModelMeta();
+    st7701s3QueueHomeCfg();
     if (g_model.view != VIEW_TIMERS) {
       st7701s3QueueMainExtData();
     }

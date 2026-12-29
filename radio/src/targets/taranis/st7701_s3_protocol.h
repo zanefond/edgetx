@@ -68,7 +68,46 @@ enum x9s3_rec_type {
     X9S3_REC_MAP_TILE_BEGIN= 0x18, // x9s3_map_tile_begin_t (18 B)：开始流式推送 256x256 Baseline JPEG 瓦片至 PSRAM 槽
     X9S3_REC_MAP_TILE_CHUNK= 0x19, // x9s3_map_tile_chunk_t (4 B) + uint8_t data[<=240]
     X9S3_REC_MAP_TILE_END  = 0x1A, // x9s3_map_tile_end_t (6 B)：CRC32 校验并触发 ESP32 ROM tjpgd 解码落槽
+    X9S3_REC_HOME_CFG      = 0x1B, // x9s3_home_cfg_t (10 B)：首页自定义布局与组件配置（ColorLCD 风格）
 };
+
+enum x9s3_home_layout {
+    X9S3_HOME_LAY_1X3 = 0, // 三栏并列 (左/中/右 3 格)
+    X9S3_HOME_LAY_1P2 = 1, // 左大右双 (1 大 + 2 扁, ColorLCD 1+2)
+    X9S3_HOME_LAY_2P1 = 2, // 左双右大 (2 扁 + 1 大, ColorLCD 2+1)
+    X9S3_HOME_LAY_2X2 = 3, // 四格均分 (2x2 4 格)
+    X9S3_HOME_LAY_COUNT
+};
+
+enum x9s3_home_widget {
+    X9S3_HW_NONE      = 0,  // 空
+    X9S3_HW_MODEL_BMP = 1,  // 模型图
+    X9S3_HW_TIMER1    = 2,  // 计时器 1
+    X9S3_HW_TIMER2    = 3,  // 计时器 2
+    X9S3_HW_TIMERS    = 4,  // 双计时器 (T1+T2)
+    X9S3_HW_OUTPUTS   = 5,  // 通道输出 (CH1-4)
+    X9S3_HW_THROTTLE  = 6,  // 油门监控
+    X9S3_HW_RXBT      = 7,  // 接收电压 (RxBt)
+    X9S3_HW_RSSI      = 8,  // 信号强度 (RSSI)
+    X9S3_HW_ALT       = 9,  // 高度计 (Alt)
+    X9S3_HW_TXBAT     = 10, // 遥控电压 (TxBat)
+    X9S3_HW_TELEM2    = 11, // 遥测双显 (RxBt+Alt)
+    X9S3_HW_COUNT
+};
+
+#define X9S3_HOME_CFG_VER      1
+#define X9S3_HOME_F_TRIMS      0x01 // 显示四路微调滑块
+#define X9S3_HOME_F_FM         0x02 // 底部居中显示当前飞行模式
+#define X9S3_HOME_F_TOP_VOLT   0x04 // 顶栏显示电池电压数值
+
+typedef struct __attribute__((packed)) {
+    uint8_t version;       // X9S3_HOME_CFG_VER
+    uint8_t layout;        // enum x9s3_home_layout (0..3)
+    uint8_t flags;         // X9S3_HOME_F_*
+    uint8_t zones[4];      // enum x9s3_home_widget (0..11) for Zone 1..4
+    int8_t  edit_focus;    // -1=正常显示; 0..3=编辑预览高亮区域
+    uint8_t reserved[2];
+} x9s3_home_cfg_t;         // 10 bytes
 
 #define X9S3_MAP_SLOTS         12
 #define X9S3_MAP_TILE_SIZE     256
