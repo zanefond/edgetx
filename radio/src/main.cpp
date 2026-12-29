@@ -545,9 +545,19 @@ void guiMain(event_t evt)
 
   if (refreshNeeded) {
 #if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
-    st7701s3EmitUiState(x9PopupKind, x9PopupSel, x9PopupCnt, x9PopupOfs, 0);
+    // 若本帧触发了 chainMenu/pushMenu/popMenu（menuEvent != 0），当前 displayBuf 与叠层仍属旧页
+    // 而 menuHandlers[menuLevel] 已切到新页；跳过此过渡废帧，下一轮 (<10ms) 立即以 EVT_ENTRY 绘制完整新页，
+    // 彻底消除从曲线→全局变量等切页时的旧页闪现与多余重建！
+    if (menuEvent != 0 && !warningText && popupMenuItemsCount == 0) {
+      st7701s3ResetFrame();
+      refreshNeeded = false;
+    } else {
+      st7701s3EmitUiState(x9PopupKind, x9PopupSel, x9PopupCnt, x9PopupOfs, 0);
+    }
 #endif
-    lcdRefresh();
+    if (refreshNeeded) {
+      lcdRefresh();
+    }
   }
 
   if (mainRequestFlags & (1u << REQUEST_SCREENSHOT)) {

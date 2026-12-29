@@ -28,6 +28,9 @@
 #include "edgetx.h"
 #include "tasks/mixer_task.h"
 #include "input_mapping.h"
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+#include "st7701_s3_protocol.h"
+#endif
 
 const unsigned char sticks[]  = {
 #include "sticks.lbm"
@@ -791,9 +794,18 @@ void menuRadioSetup(event_t event)
 
       case ITEM_RADIO_SETUP_STICK_MODE_LABELS:
         lcdDrawTextAlignedLeft(y, STR_MODE);
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+        {
+          static const char * const kStickDirs[4] = { "L←→", "L↑↓", "R↑↓", "R←→" };
+          for (uint8_t i=0; i<4; i++) {
+            st7701s3QueueText((6+4*i)*FW, y, kStickDirs[i], (uint8_t)strlen(kStickDirs[i]), X9S3_F_SRC_COORDS);
+          }
+        }
+#else
         for (uint8_t i=0; i<4; i++) {
           lcdDraw1bitBitmap((6+4*i)*FW, y, sticks, i, 0);
         }
+#endif
         break;
 
 #if defined(ROTARY_ENCODER_NAVIGATION)
