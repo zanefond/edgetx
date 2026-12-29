@@ -63,6 +63,7 @@ enum x9s3_rec_type {
     X9S3_REC_UI_CURVE      = 0x13, // x9s3_ui_curve_t  ：曲线页/曲线编辑页实时曲线采样与控制点
     X9S3_REC_UI_MAIN_EXT   = 0x14, // x9s3_ui_main_ext_t：主界面子视图（摇杆/开关/旋钮/逻辑开关）
     X9S3_REC_UI_CHANNELS   = 0x15, // x9s3_ui_channels_t：通道查看 / 混控查看 16 通道实时数据
+    X9S3_REC_HD_POLY       = 0x16, // x9s3_hd_poly_t + int16_t xy[count*2]：904x276 高清硬件折线图元
 };
 
 #define X9S3_IMG_W             120
@@ -221,6 +222,12 @@ enum x9s3_icon_id {
 #define X9S3_BAR_BIPOLAR      0x40
 #define X9S3_BAR_RADIUS_MASK  0x0F
 
+#define X9S3_POLY_MAX_PTS     60
+#define X9S3_POLY_CLOSED      0x01
+#define X9S3_POLY_DOTS        0x02
+#define X9S3_POLY_DOT_LAST    0x04
+#define X9S3_POLY_DASHED      0x08
+
 typedef struct __attribute__((packed)) {
     int16_t x;
     int16_t y;
@@ -271,6 +278,14 @@ typedef struct __attribute__((packed)) {
     uint8_t color;   // 0..15
     // uint8_t utf8[rlen - 6];
 } x9s3_hd_text_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t color;   // 0..15
+    uint8_t thick;   // 1..8
+    uint8_t flags;   // X9S3_POLY_*
+    uint8_t count;   // 2..X9S3_POLY_MAX_PTS
+    // int16_t xy[count * 2]; // little-endian x0,y0,x1,y1,...
+} x9s3_hd_poly_t;
 
 typedef struct __attribute__((packed)) {
     uint8_t  screen_id;

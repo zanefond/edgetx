@@ -643,7 +643,8 @@ static int luaLcdHdInfo(lua_State *L)
   lua_pushinteger(L, X9S3_HD_W);
   lua_pushinteger(L, X9S3_HD_H);
   lua_pushinteger(L, 16);
-  return 3;
+  lua_pushinteger(L, st7701s3GetThemeId());
+  return 4;
 #else
   lua_pushnil(L);
   return 1;
@@ -875,6 +876,36 @@ static int luaLcdHdText(lua_State *L)
   return 0;
 }
 
+static int luaLcdHdPolyline(lua_State *L)
+{
+#if defined(ST7701_S3_LCD) && !defined(BOOT) && !defined(SIMU)
+  if (!luaLcdAllowed) return 0;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  uint8_t col   = (uint8_t)(luaL_checkinteger(L, 2) & 0x0F);
+  uint8_t thick = (uint8_t)hdClampInt(luaL_optinteger(L, 3, 2), 1, 8);
+  uint8_t flags = (uint8_t)(luaL_optinteger(L, 4, 0) & 0xFF);
+  int maxPts = (int)(lua_rawlen(L, 1) / 2);
+  int count  = lua_isnoneornil(L, 5) ? maxPts : (int)luaL_checkinteger(L, 5);
+  if (count > maxPts) count = maxPts;
+  if (count > X9S3_POLY_MAX_PTS) count = X9S3_POLY_MAX_PTS;
+  if (count < 2) return 0;
+
+  int16_t xy[X9S3_POLY_MAX_PTS * 2];
+  for (int i = 0; i < count; i++) {
+    lua_rawgeti(L, 1, i * 2 + 1);
+    xy[i * 2] = (int16_t)luaL_optinteger(L, -1, 0);
+    lua_pop(L, 1);
+    lua_rawgeti(L, 1, i * 2 + 2);
+    xy[i * 2 + 1] = (int16_t)luaL_optinteger(L, -1, 0);
+    lua_pop(L, 1);
+  }
+  st7701s3QueueHdPolyline(xy, (uint8_t)count, col, thick, flags);
+#else
+  (void)L;
+#endif
+  return 0;
+}
+
 extern "C" {
 LROT_BEGIN(lcdlib, NULL, 0)
   LROT_FUNCENTRY( refresh, luaLcdRefresh )
@@ -910,6 +941,7 @@ LROT_BEGIN(lcdlib, NULL, 0)
   LROT_FUNCENTRY( hdTri, luaLcdHdTri )
   LROT_FUNCENTRY( hdHorizon, luaLcdHdHorizon )
   LROT_FUNCENTRY( hdText, luaLcdHdText )
+  LROT_FUNCENTRY( hdPolyline, luaLcdHdPolyline )
 LROT_END(lcdlib, NULL, 0)
 
 LROT_BEGIN(bitmaplib, NULL, 0)

@@ -1053,6 +1053,37 @@ void st7701s3QueueHdText(int16_t x, int16_t y, const char * utf8, uint8_t utf8Le
   x9s3PayloadLen += recBytes;
 }
 
+void st7701s3QueueHdPolyline(const int16_t * xy, uint8_t count, uint8_t color, uint8_t thick, uint8_t flags)
+{
+  if (!xy || count < 2) {
+    return;
+  }
+  if (count > X9S3_POLY_MAX_PTS) {
+    count = X9S3_POLY_MAX_PTS;
+  }
+  const uint8_t dataBytes = (uint8_t)(sizeof(x9s3_hd_poly_t) + count * 4);
+  const uint16_t recBytes = (uint16_t)(2 + dataBytes);
+  if (x9s3PayloadLen + recBytes > X9S3_MAX_PAYLOAD - X9S3_TAIL_RESERVE) {
+    return;
+  }
+  uint8_t * dst = x9s3Buf + X9S3_HDR_LEN + x9s3PayloadLen;
+  dst[0] = X9S3_REC_HD_POLY;
+  dst[1] = dataBytes;
+  dst[2] = color & 0x0F;
+  dst[3] = (thick < 1) ? 1 : (thick > 8 ? 8 : thick);
+  dst[4] = flags;
+  dst[5] = count;
+  uint8_t * p = dst + 6;
+  for (uint8_t i = 0; i < count; i++) {
+    uint16_t ux = (uint16_t)xy[i * 2];
+    uint16_t uy = (uint16_t)xy[i * 2 + 1];
+    p[0] = (uint8_t)(ux & 0xFF); p[1] = (uint8_t)(ux >> 8);
+    p[2] = (uint8_t)(uy & 0xFF); p[3] = (uint8_t)(uy >> 8);
+    p += 4;
+  }
+  x9s3PayloadLen += recBytes;
+}
+
 void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h)
 {
   if (w <= 0 || h <= 0) {

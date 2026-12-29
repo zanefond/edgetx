@@ -51,6 +51,7 @@ void st7701s3QueuePalette(const uint16_t pal[16]);
 void st7701s3QueueHdPrim(uint8_t kind, uint8_t color, int16_t x, int16_t y, int16_t w, int16_t h,
                          uint8_t p1 = 0, uint8_t p2 = 0, uint8_t p3 = 0);
 void st7701s3QueueHdText(int16_t x, int16_t y, const char * utf8, uint8_t utf8Len, uint8_t flags, uint8_t color);
+void st7701s3QueueHdPolyline(const int16_t * xy, uint8_t count, uint8_t color, uint8_t thick, uint8_t flags);
 void st7701s3InvertLine(int8_t line);
 void st7701s3InvertRect(coord_t x, coord_t y, coord_t w, coord_t h);
 void st7701s3EmitUiState(uint8_t popupKind, uint8_t popupSel, uint8_t popupCount,
