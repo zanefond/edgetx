@@ -1,0 +1,87 @@
+name: Build EdgeTX X9D+ 2019 ST7701S-S3 Firmware (v2.12)
+
+on:
+  push:
+    branches:
+      - 'x9dp-f427-2.12'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build X9D+ 2019 (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/edgetx/edgetx-dev:2.12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ST7701_S3_CN
+            lang: CN
+            st7701s3: "ON"
+            fw_name: edgetx-x9dp2019-st7701s3-cn
+            bl_name: bootloader-x9dp2019-st7701s3
+          - name: ST7701_S3_EN
+            lang: EN
+            st7701s3: "ON"
+            fw_name: edgetx-x9dp2019-st7701s3-en
+            bl_name: bootloader-x9dp2019-st7701s3
+
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure safe directory for git
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build firmware and bootloader
+        run: |
+          echo "=========================================="
+          echo "Starting Build for X9D+ 2019 (${{ matrix.name }})"
+          echo "  PCB=X9D+, PCBREV=2019, TRANSLATIONS=${{ matrix.lang }}, ST7701_S3_LCD=${{ matrix.st7701s3 }}"
+          echo "=========================================="
+
+          mkdir -p build && cd build
+
+          cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_RULE_MESSAGES=OFF \
+            -Wno-dev \
+            -DPCB=X9D+ \
+            -DPCBREV=2019 \
+            -DUSE_FW_LTO=y \
+            -DDEFAULT_MODE=2 \
+            -DGVARS=YES \
+            -DHELI=YES \
+            -DLUA=YES \
+            -DLUA_MIXER=YES \
+            -DMULTIMODULE=YES \
+            -DCROSSFIRE=YES \
+            -DGHOST=YES \
+            -DTRANSLATIONS=${{ matrix.lang }} \
+            -DST7701_S3_LCD=${{ matrix.st7701s3 }} \
+            ..
+
+          echo "Configuring arm-none-eabi..."
+          cmake --build . --target arm-none-eabi-configure
+
+          echo "Compiling firmware and checking memory size report..."
+          cmake --build arm-none-eabi -j$(nproc) --target firmware-size bootloader
+
+          echo "Preparing artifact outputs..."
+          mkdir -p ../artifacts
+          cp arm-none-eabi/firmware.bin "../artifacts/${{ matrix.fw_name }}.bin"
+          cp arm-none-eabi/bootloader.bin "../artifacts/${{ matrix.bl_name }}.bin"
+          cp arm-none-eabi/firmware.elf "../artifacts/${{ matrix.fw_name }}.elf"
+
+          ls -la ../artifacts/
+          echo "Bootloader exact size: $(stat -c%s arm-none-eabi/bootloader.bin) bytes (limit 32768)"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgetx-x9dp2019-${{ matrix.name }}
+          path: artifacts/

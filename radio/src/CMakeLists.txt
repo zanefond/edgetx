@@ -700,6 +700,12 @@ if (DEFINED TARGET_FLASH_SIZE)
   )
 endif()
 
+if (DEFINED TARGET_RAM_SIZE)
+  target_link_options(firmware PRIVATE
+    -Wl,--defsym=__ram_size=${TARGET_RAM_SIZE}
+  )
+endif()
+
 if (DEFINED TARGET_EXTRAM_START)
   target_link_options(firmware PRIVATE
     -Wl,--defsym=__EXTRAM_START__=${TARGET_EXTRAM_START}

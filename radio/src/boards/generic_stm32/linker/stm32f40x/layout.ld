@@ -21,7 +21,7 @@ MEMORY
       ORIGIN = 0x08000000,
       LENGTH = DEFINED(__flash_size) ? __flash_size : 512K
 
-  RAM (xrw)       : ORIGIN = 0x20000000, LENGTH = 192K
+  RAM (xrw)       : ORIGIN = 0x20000000, LENGTH = DEFINED(__ram_size) ? __ram_size : 128K
   CCM (xrw)       : ORIGIN = 0x10000000, LENGTH = 64K
 }
 
